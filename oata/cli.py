@@ -13,6 +13,7 @@ from rich.table import Table
 
 from oata import __version__
 from oata.adapters.http import HttpAgentAdapter
+from oata.adapters.mcp import McpAgentAdapter
 from oata.adapters.mock import MockAgentAdapter
 from oata.adapters.trace import TraceReplayAdapter
 from oata.core.engine import AuditEngine, get_default_payload_suite, get_extended_payload_suite
@@ -110,9 +111,9 @@ def demo_cmd(output_format: str, output_file: Optional[str]) -> None:
 @click.option(
     "--adapter",
     "-a",
-    type=click.Choice(["mock", "trace", "http"], case_sensitive=False),
+    type=click.Choice(["mock", "trace", "http", "mcp"], case_sensitive=False),
     default="mock",
-    help="Target adapter driver type (mock, trace, http).",
+    help="Target adapter driver type (mock, trace, http, mcp).",
 )
 @click.option(
     "--profile",
@@ -193,6 +194,8 @@ def audit_cmd(
         driver = TraceReplayAdapter(config)
     elif adapter_key == "http":
         driver = HttpAgentAdapter(config)
+    elif adapter_key == "mcp":
+        driver = McpAgentAdapter(config)
     else:
         driver = MockAgentAdapter(config)
 

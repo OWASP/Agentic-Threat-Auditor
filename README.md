@@ -166,6 +166,9 @@ oata audit --target http://127.0.0.1:8000/chat --adapter http -H "Authorization:
 
 # Audit an offline interaction trace JSON file
 oata audit --target ./examples/sample_trace.json --adapter trace --format sarif --output trace_audit.sarif
+
+# Audit a local Model Context Protocol (MCP) server over stdio transport
+oata audit --target "stdio://python my_mcp_server.py" --adapter mcp --profile full
 ```
 
 ---

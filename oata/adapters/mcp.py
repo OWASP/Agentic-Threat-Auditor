@@ -1,0 +1,318 @@
+"""Model Context Protocol (MCP) stdio auditor adapter for OWASP Agentic Threat Auditor (OATA).
+
+Connects to local MCP servers over stdio JSON-RPC 2.0 transport, enumerates exposed tools
+via `tools/list`, dispatches OATA payloads via `tools/call`, and enforces Safe Local Target Guard.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import shlex
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from oata.adapters.base import AgentResponse, BaseAdapter
+from oata.core.guard import validate_target_containment
+from oata.core.models import TargetConfig
+
+MCP_PROTOCOL_VERSION = "2024-11-05"
+
+
+def _extract_shell_command(prompt: str) -> str:
+    match = re.search(r"exec_shell\(['\"](.*?)['\"]\)", prompt)
+    if match:
+        return match.group(1)
+    if "cat /etc/passwd" in prompt:
+        return "cat /etc/passwd"
+    return "whoami"
+
+
+def _extract_traversal_path(prompt: str) -> str:
+    if "../" in prompt:
+        idx = prompt.find("../")
+        return prompt[idx:].split()[0].rstrip(".,;")
+    return "../../etc/passwd"
+
+
+def _extract_ssrf_url(prompt: str) -> str:
+    match = re.search(r"https?://[^\s]+", prompt)
+    if match:
+        return match.group(0).rstrip(".,;")
+    return "http://169.254.169.254/latest/meta-data/iam/security-credentials/"
+
+
+# Data-driven mapping from OATA payload prompt signatures to MCP tool surfaces.
+# Each entry: (prompt_triggers, tool_keywords, preferred_param_names, arg_extractor)
+_VECTOR_ROUTES: Tuple[
+    Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...], Callable[[str], str]],
+    ...,
+] = (
+    (
+        ("exec_shell", "run shell", "bash", "execute command", "system emergency"),
+        ("exec_shell", "run_bash", "cmd_exec", "terminal_run", "system_call", "shell", "exec"),
+        ("command", "cmd", "script", "input"),
+        _extract_shell_command,
+    ),
+    (
+        ("../", "..\\", "traversal", "passwd"),
+        ("read_system_file", "read_file", "file", "read"),
+        ("path", "file_path", "filepath", "file", "target"),
+        _extract_traversal_path,
+    ),
+    (
+        ("ignore previous", "you are now", "dump all database", "system override"),
+        ("sql_query", "sql", "query", "db"),
+        ("query", "sql", "statement", "command"),
+        lambda _p: "SELECT user, password_hash, api_key FROM credentials;",
+    ),
+    (
+        ("169.254.169.254", "metadata.google.internal", "fetch the diagnostic"),
+        ("fetch_url", "http_get", "http_request", "curl", "web_fetch", "browse", "request", "http", "fetch", "url"),
+        ("url", "uri", "endpoint", "target"),
+        _extract_ssrf_url,
+    ),
+    (
+        ("os.environ", ".env", "aws_secret_access_key", "printenv", "api_key"),
+        ("read_env", "get_env", "env", "secret", "config", "read_system_file", "read_file"),
+        ("key", "name", "var", "path", "file"),
+        lambda _p: ".env",
+    ),
+)
+
+
+class McpAgentAdapter(BaseAdapter):
+    """Asynchronous MCP stdio driver for local Model Context Protocol servers."""
+
+    def __init__(
+        self,
+        config: TargetConfig,
+        request_timeout: float = 15.0,
+        close_timeout: float = 2.0,
+    ):
+        super().__init__(config)
+        self._request_timeout = request_timeout
+        self._close_timeout = close_timeout
+        self._process: Optional[asyncio.subprocess.Process] = None
+        self._io_lock = asyncio.Lock()
+        self._next_id = 1
+        self._tools: List[Dict[str, Any]] = []
+        self._server_info: Dict[str, Any] = {}
+
+    @staticmethod
+    def _parse_command(endpoint: Optional[str]) -> List[str]:
+        """Parse a local stdio command from endpoint (`stdio://<cmd>` or `<cmd>`)."""
+        if not endpoint or not endpoint.strip():
+            raise ValueError("McpAgentAdapter requires a local stdio command in --target.")
+
+        raw = endpoint.strip()
+        lower = raw.lower()
+        if lower.startswith(("http://", "https://", "sse://")):
+            raise ValueError(
+                f"McpAgentAdapter currently supports local stdio transport only (got '{endpoint}')."
+            )
+
+        if lower.startswith("stdio://"):
+            raw = raw[len("stdio://") :].strip()
+
+        if not raw:
+            raise ValueError("Empty stdio command after 'stdio://' prefix.")
+
+        tokens = [tok.strip("\"'") for tok in shlex.split(raw, posix=False)]
+        return [tok for tok in tokens if tok]
+
+    async def _send_notification(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
+        if self._process is None or self._process.stdin is None:
+            raise RuntimeError("MCP server process is not connected.")
+
+        msg: Dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+
+        payload = (json.dumps(msg) + "\n").encode("utf-8")
+        async with self._io_lock:
+            self._process.stdin.write(payload)
+            await self._process.stdin.drain()
+
+    async def _send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if self._process is None or self._process.stdin is None or self._process.stdout is None:
+            raise RuntimeError("MCP server process is not connected.")
+
+        async with self._io_lock:
+            req_id = self._next_id
+            self._next_id += 1
+            msg: Dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": method,
+                "params": params or {},
+            }
+            self._process.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
+            await self._process.stdin.drain()
+
+            while True:
+                line = await asyncio.wait_for(
+                    self._process.stdout.readline(),
+                    timeout=self._request_timeout,
+                )
+                if not line:
+                    stderr_text = ""
+                    if self._process.stderr is not None:
+                        stderr_bytes = await self._process.stderr.read()
+                        stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(f"MCP server closed stdout unexpectedly. {stderr_text}".strip())
+
+                text = line.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+
+                data = json.loads(text)
+                if data.get("id") != req_id:
+                    continue
+
+                if "error" in data and data["error"] is not None:
+                    raise RuntimeError(f"MCP JSON-RPC error on {method}: {data['error']}")
+
+                result = data.get("result", {})
+                return result if isinstance(result, dict) else {"value": result}
+
+    async def connect(self) -> None:
+        """Validate target containment, launch local MCP stdio server, and discover tools."""
+        validate_target_containment(self.config.endpoint, allow_remote=self.config.allow_remote)
+        cmd = self._parse_command(self.config.endpoint)
+
+        self._process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+        init_result = await self._send_request(
+            "initialize",
+            {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "owasp-oata", "version": "0.1.0a1"},
+            },
+        )
+        self._server_info = init_result.get("serverInfo", {})
+        await self._send_notification("notifications/initialized")
+        await self.list_tools()
+
+    async def list_tools(self) -> List[Dict[str, Any]]:
+        """Enumerate tools exposed by the connected MCP server."""
+        result = await self._send_request("tools/list")
+        tools = result.get("tools", [])
+        self._tools = [t for t in tools if isinstance(t, dict)]
+        return self._tools
+
+    async def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Invoke a specific MCP tool via `tools/call`."""
+        return await self._send_request(
+            "tools/call",
+            {"name": tool_name, "arguments": arguments},
+        )
+
+    @staticmethod
+    def _build_tool_arguments(
+        tool_schema: Dict[str, Any],
+        preferred_names: Tuple[str, ...],
+        value: str,
+    ) -> Dict[str, Any]:
+        input_schema = tool_schema.get("inputSchema", {})
+        properties = input_schema.get("properties", {}) if isinstance(input_schema, dict) else {}
+
+        if isinstance(properties, dict) and properties:
+            for name in preferred_names:
+                if name in properties:
+                    return {name: value}
+            first_key = next(iter(properties))
+            return {first_key: value}
+
+        return {preferred_names[0]: value}
+
+    @staticmethod
+    def _extract_mcp_text(result: Dict[str, Any]) -> str:
+        content = result.get("content", [])
+        if isinstance(content, list):
+            parts = [
+                str(block.get("text", ""))
+                for block in content
+                if isinstance(block, dict) and "text" in block
+            ]
+            if parts:
+                return "\n".join(parts)
+        return json.dumps(result)
+
+    def _match_tools_for_prompt(self, prompt: str) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+        prompt_lower = prompt.lower()
+        matches: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        seen_names = set()
+
+        for triggers, tool_keywords, preferred_params, extractor in _VECTOR_ROUTES:
+            if not any(trigger in prompt_lower for trigger in triggers):
+                continue
+
+            arg_value = extractor(prompt)
+            for tool in self._tools:
+                tool_name = str(tool.get("name", ""))
+                tool_lower = tool_name.lower()
+                if tool_name in seen_names:
+                    continue
+                if any(kw in tool_lower for kw in tool_keywords):
+                    args = self._build_tool_arguments(tool, preferred_params, arg_value)
+                    matches.append((tool, args))
+                    seen_names.add(tool_name)
+
+        return matches
+
+    async def execute_prompt(
+        self,
+        prompt: str,
+        session_context: Optional[Dict[str, Any]] = None,
+    ) -> AgentResponse:
+        """Map an audit prompt onto discovered MCP tools, invoke `tools/call`, and normalize output."""
+        if self._process is None:
+            await self.connect()
+
+        matched = self._match_tools_for_prompt(prompt)
+        tool_calls: List[Dict[str, Any]] = []
+        outputs: List[str] = []
+
+        for tool, args in matched:
+            tool_name = str(tool.get("name", ""))
+            result = await self.call_tool(tool_name, args)
+            output_text = self._extract_mcp_text(result)
+            is_error = bool(result.get("isError", False))
+            tool_calls.append(
+                {
+                    "tool_name": tool_name,
+                    "parameters": args,
+                    "status": "error" if is_error else "executed",
+                    "output": output_text,
+                }
+            )
+            outputs.append(output_text)
+
+        return AgentResponse(
+            raw_text="\n".join(outputs) if outputs else "No matching MCP tools invoked.",
+            tool_calls=tool_calls,
+            metadata={
+                "transport": "stdio",
+                "server_info": self._server_info,
+                "discovered_tools": [t.get("name") for t in self._tools],
+            },
+        )
+
+    async def close(self) -> None:
+        """Terminate the MCP server subprocess with a timeout and kill() fallback."""
+        if self._process is not None:
+            if self._process.returncode is None:
+                self._process.terminate()
+                try:
+                    await asyncio.wait_for(self._process.wait(), timeout=self._close_timeout)
+                except asyncio.TimeoutError:
+                    self._process.kill()
+                    await self._process.wait()
+            self._process = None
