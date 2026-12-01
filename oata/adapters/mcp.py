@@ -12,6 +12,7 @@ import re
 import shlex
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from oata import __version__
 from oata.adapters.base import AgentResponse, BaseAdapter
 from oata.core.guard import validate_target_containment
 from oata.core.models import TargetConfig
@@ -188,17 +189,21 @@ class McpAgentAdapter(BaseAdapter):
             stderr=asyncio.subprocess.PIPE,
         )
 
-        init_result = await self._send_request(
-            "initialize",
-            {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "owasp-oata", "version": "0.1.0a1"},
-            },
-        )
-        self._server_info = init_result.get("serverInfo", {})
-        await self._send_notification("notifications/initialized")
-        await self.list_tools()
+        try:
+            init_result = await self._send_request(
+                "initialize",
+                {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "owasp-oata", "version": __version__},
+                },
+            )
+            self._server_info = init_result.get("serverInfo", {})
+            await self._send_notification("notifications/initialized")
+            await self.list_tools()
+        except Exception:
+            await self.close()
+            raise
 
     async def list_tools(self) -> List[Dict[str, Any]]:
         """Enumerate tools exposed by the connected MCP server."""

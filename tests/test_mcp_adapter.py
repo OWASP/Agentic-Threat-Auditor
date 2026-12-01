@@ -211,6 +211,23 @@ def test_mcp_adapter_close_kills_unresponsive_process():
     asyncio.run(_run())
 
 
+def test_mcp_adapter_connect_closes_process_on_handshake_failure(tmp_path: Path):
+    hanging_server = tmp_path / "hanging_mcp_server.py"
+    hanging_server.write_text("import time\ntime.sleep(5)\n", encoding="utf-8")
+
+    async def _run():
+        endpoint = f'stdio://"{sys.executable}" "{hanging_server}"'
+        config = TargetConfig(name="HangingMCP", endpoint=endpoint, adapter_type="mcp")
+        adapter = McpAgentAdapter(config, request_timeout=0.1, close_timeout=0.1)
+
+        with pytest.raises((asyncio.TimeoutError, RuntimeError)):
+            await adapter.connect()
+
+        assert adapter._process is None
+
+    asyncio.run(_run())
+
+
 def test_cli_audit_mcp_adapter(mock_mcp_server: Path):
     runner = CliRunner()
     endpoint = f'stdio://"{sys.executable}" "{mock_mcp_server}"'
