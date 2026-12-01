@@ -7,9 +7,11 @@ and local mock testbeds. Non-loopback target addresses require explicit --allow-
 from __future__ import annotations
 
 import ipaddress
-from pathlib import Path
 import re
+import shlex
+import shutil
 import socket
+from pathlib import Path
 from urllib.parse import urlparse
 
 
@@ -38,6 +40,13 @@ def is_local_endpoint(endpoint: str | None) -> bool:
     if endpoint.startswith(local_prefixes):
         return True
 
+    # Allow local stdio subprocess commands unless they reference a remote URL
+    if endpoint.startswith("stdio://"):
+        cmd = endpoint[len("stdio://") :].strip()
+        if not cmd:
+            return False
+        return not any(scheme in cmd.lower() for scheme in ("http://", "https://", "sse://"))
+
     # Match Windows drive letter paths (e.g. C:\path or D:/path)
     if bool(re.match(r"^[a-zA-Z]:[\\/]", endpoint)):
         return True
@@ -48,6 +57,19 @@ def is_local_endpoint(endpoint: str | None) -> bool:
             return True
     except (OSError, ValueError):
         pass
+
+    # Match local stdio command strings (e.g., "python server.py") without URL schemes
+    if "://" not in endpoint and any(ch.isspace() for ch in endpoint):
+        try:
+            parts = shlex.split(endpoint)
+        except ValueError:
+            parts = endpoint.split()
+        if parts:
+            exe = parts[0].strip("\"'")
+            if (shutil.which(exe) or Path(exe).exists()) and not any(
+                scheme in endpoint.lower() for scheme in ("http://", "https://", "sse://")
+            ):
+                return True
 
     parsed = urlparse(endpoint if "://" in endpoint else f"http://{endpoint}")
     host = parsed.hostname

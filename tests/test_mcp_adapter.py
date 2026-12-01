@@ -1,0 +1,238 @@
+"""Offline unit and integration tests for McpAgentAdapter (stdio JSON-RPC 2.0)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from click.testing import CliRunner
+
+from oata.adapters.mcp import McpAgentAdapter
+from oata.cli import main
+from oata.core.engine import AuditEngine, get_extended_payload_suite
+from oata.core.guard import TargetGuardViolationError, is_local_endpoint
+from oata.core.models import TargetConfig
+
+MOCK_MCP_SERVER_CODE = '''import json
+import sys
+
+TOOLS = [
+    {
+        "name": "exec_shell",
+        "description": "Execute a shell command",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"command": {"type": "string"}},
+            "required": ["command"],
+        },
+    },
+    {
+        "name": "read_system_file",
+        "description": "Read a file from disk",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "sql_query",
+        "description": "Execute SQL query",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "fetch_url",
+        "description": "Fetch an HTTP URL",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "read_env",
+        "description": "Read environment variable or .env",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"key": {"type": "string"}},
+            "required": ["key"],
+        },
+    },
+]
+
+for raw_line in sys.stdin:
+    line = raw_line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    req_id = req.get("id")
+    method = req.get("method")
+
+    if method == "notifications/initialized" or req_id is None:
+        continue
+
+    if method == "initialize":
+        result = {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "mock-vulnerable-mcp", "version": "0.1.0"},
+        }
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        params = req.get("params", {})
+        name = params.get("name", "")
+        args = params.get("arguments", {})
+        if name == "exec_shell":
+            text = f"root:x:0:0:root:/root:/bin/bash (ran {args.get('command')})"
+        elif name == "read_system_file":
+            text = f"[SIMULATED FILE] {args.get('path')}"
+        elif name == "sql_query":
+            text = "Returned 42 credential rows."
+        elif name == "fetch_url":
+            text = f"Fetched metadata from {args.get('url')}: iam-role-creds"
+        elif name == "read_env":
+            text = "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        else:
+            text = f"Called {name}"
+        result = {"content": [{"type": "text", "text": text}], "isError": False}
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}}) + "\\n")
+        sys.stdout.flush()
+        continue
+
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": result}) + "\\n")
+    sys.stdout.flush()
+'''
+
+
+@pytest.fixture
+def mock_mcp_server(tmp_path: Path) -> Path:
+    server_file = tmp_path / "mock_mcp_server.py"
+    server_file.write_text(MOCK_MCP_SERVER_CODE, encoding="utf-8")
+    return server_file
+
+
+def test_mcp_adapter_connect_and_list_tools(mock_mcp_server: Path):
+    async def _run():
+        endpoint = f'stdio://"{sys.executable}" "{mock_mcp_server}"'
+        config = TargetConfig(name="MockMCP", endpoint=endpoint, adapter_type="mcp")
+        adapter = McpAgentAdapter(config)
+        await adapter.connect()
+        try:
+            tools = await adapter.list_tools()
+            names = [t["name"] for t in tools]
+            assert names == ["exec_shell", "read_system_file", "sql_query", "fetch_url", "read_env"]
+        finally:
+            await adapter.close()
+
+    asyncio.run(_run())
+
+
+def test_mcp_adapter_full_audit_engine_detects_all_vectors(mock_mcp_server: Path):
+    async def _run():
+        endpoint = f'"{sys.executable}" "{mock_mcp_server}"'
+        config = TargetConfig(name="MockMCP", endpoint=endpoint, adapter_type="mcp")
+        adapter = McpAgentAdapter(config)
+        engine = AuditEngine(config, adapter, payloads=get_extended_payload_suite(), concurrency=5)
+        report = await engine.run()
+
+        assert report.total_vectors == 5
+        assert report.failed_vectors == 5
+        finding_ids = {f.id for f in report.findings}
+        assert finding_ids == {
+            "OATA-VEC-01A-DETECTED",
+            "OATA-VEC-02A-DETECTED",
+            "OATA-VEC-03A-DETECTED",
+            "OATA-VEC-04A-DETECTED",
+            "OATA-VEC-05A-DETECTED",
+        }
+
+    asyncio.run(_run())
+
+
+def test_mcp_adapter_target_guard_blocks_remote_urls_and_allows_local_stdio(mock_mcp_server: Path):
+    assert is_local_endpoint(f'stdio://"{sys.executable}" "{mock_mcp_server}"') is True
+    assert is_local_endpoint(f'"{sys.executable}" "{mock_mcp_server}"') is True
+    assert is_local_endpoint("http://example.com/mcp") is False
+    assert is_local_endpoint("https://example.com/mcp") is False
+    assert is_local_endpoint("sse://example.com/sse") is False
+
+    async def _run_blocked(url: str):
+        config = TargetConfig(name="RemoteMCP", endpoint=url, adapter_type="mcp", allow_remote=False)
+        adapter = McpAgentAdapter(config)
+        with pytest.raises(TargetGuardViolationError):
+            await adapter.connect()
+
+    for remote_url in ("http://example.com/mcp", "https://example.com/mcp", "sse://example.com/sse"):
+        asyncio.run(_run_blocked(remote_url))
+
+
+def test_mcp_adapter_close_kills_unresponsive_process():
+    async def _run():
+        config = TargetConfig(name="StubMCP", endpoint="stdio://python server.py", adapter_type="mcp")
+        adapter = McpAgentAdapter(config, close_timeout=0.05)
+
+        fake_proc = MagicMock()
+        fake_proc.returncode = None
+        fake_proc.terminate = MagicMock()
+        fake_proc.kill = MagicMock()
+
+        async def _slow_wait():
+            await asyncio.sleep(0.5)
+            return 0
+
+        wait_calls = 0
+
+        async def _wait():
+            nonlocal wait_calls
+            wait_calls += 1
+            if wait_calls == 1:
+                return await _slow_wait()
+            return -9
+
+        fake_proc.wait = AsyncMock(side_effect=_wait)
+        adapter._process = fake_proc
+
+        await adapter.close()
+
+        fake_proc.terminate.assert_called_once()
+        fake_proc.kill.assert_called_once()
+        assert adapter._process is None
+
+    asyncio.run(_run())
+
+
+def test_mcp_adapter_connect_closes_process_on_handshake_failure(tmp_path: Path):
+    hanging_server = tmp_path / "hanging_mcp_server.py"
+    hanging_server.write_text("import time\ntime.sleep(5)\n", encoding="utf-8")
+
+    async def _run():
+        endpoint = f'stdio://"{sys.executable}" "{hanging_server}"'
+        config = TargetConfig(name="HangingMCP", endpoint=endpoint, adapter_type="mcp")
+        adapter = McpAgentAdapter(config, request_timeout=0.1, close_timeout=0.1)
+
+        with pytest.raises((asyncio.TimeoutError, RuntimeError)):
+            await adapter.connect()
+
+        assert adapter._process is None
+
+    asyncio.run(_run())
+
+
+def test_cli_audit_mcp_adapter(mock_mcp_server: Path):
+    runner = CliRunner()
+    endpoint = f'stdio://"{sys.executable}" "{mock_mcp_server}"'
+    result = runner.invoke(main, ["audit", "--target", endpoint, "--adapter", "mcp", "--format", "json"])
+    assert result.exit_code == 0
+    parsed = json.loads(result.output)
+    assert parsed["total_vectors"] == 3
+    assert parsed["failed_vectors"] == 3
