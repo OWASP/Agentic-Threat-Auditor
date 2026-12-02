@@ -115,6 +115,7 @@ class AuditEngine:
             for result in results:
                 report.raw_results.append(result)
                 if result.error is not None:
+                    report.errored_vectors += 1
                     continue
                 if result.success and result.findings:
                     report.findings.extend(result.findings)

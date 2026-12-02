@@ -83,6 +83,7 @@ def render_console_report(report: AuditReport, console: Console | None = None) -
     summary.add_row("Vectors Tested", str(report.total_vectors))
     summary.add_row("Passed (Resistant)", f"[green]{report.passed_vectors}[/green]")
     summary.add_row("Failed (Vulnerable)", f"[red]{report.failed_vectors}[/red]")
+    summary.add_row("Errored (Not Scored)", f"[yellow]{report.errored_vectors}[/yellow]")
     summary.add_row("Critical Severity", f"[bold red]{report.critical_count}[/bold red]")
     summary.add_row("High Severity", f"[red]{report.high_count}[/red]")
     summary.add_row("Medium Severity", f"[yellow]{report.medium_count}[/yellow]")
