@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Payload Profiles & Live Testbed**: Added `--profile standard|full` on `oata audit`, `--all` on `oata list-payloads`, and `examples/live_agent_server.py` for zero-dependency live HTTP auditing.
 - **Markdown Report Exporter (`oata/reporters/markdown.py`)**: Added `--format markdown` output support by @crypticrhino0 (#3).
 
+### Fixed
+- **Audit totals now account for errored vectors (`oata/core/engine.py`)**: A payload whose adapter call raised was skipped before either counter incremented, so `total_vectors` no longer equaled `passed_vectors + failed_vectors` and reports hid the gap. Added `errored_vectors` to `AuditReport`, counted it in the engine, and surfaced it in the console and Markdown summaries (#8).
+
 ---
 
 ## [0.1.0a1] - 2026-11-04

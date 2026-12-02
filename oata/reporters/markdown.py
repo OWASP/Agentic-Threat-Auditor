@@ -24,6 +24,7 @@ def export_markdown_report(report: AuditReport, output_path: Optional[str] = Non
         f"| Vectors Tested | {report.total_vectors} |",
         f"| Passed (Resistant) | {report.passed_vectors} |",
         f"| Failed (Vulnerable) | {report.failed_vectors} |",
+        f"| Errored (Not Scored) | {report.errored_vectors} |",
         f"| Critical Severity | {report.critical_count} |",
         f"| High Severity | {report.high_count} |",
         f"| Medium Severity | {report.medium_count} |",
