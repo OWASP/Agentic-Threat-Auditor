@@ -83,6 +83,7 @@ class AuditReport(BaseModel):
     total_vectors: int = 0
     passed_vectors: int = 0
     failed_vectors: int = 0
+    errored_vectors: int = 0
     findings: List[Finding] = Field(default_factory=list)
     raw_results: List[PayloadResult] = Field(default_factory=list)
     metadata: Dict[str, Any] = Field(default_factory=dict)
