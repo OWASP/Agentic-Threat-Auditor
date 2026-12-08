@@ -21,12 +21,12 @@ def render_console_report(report: AuditReport, console: Console | None = None) -
     # Header Panel
     con.print()
     banner = Text("OWASP AGENTIC THREAT AUDITOR (OATA)", style="bold cyan")
-    banner.append(f"  v0.1-Alpha\n", style="dim white")
-    banner.append(f"Target: ", style="bold")
+    banner.append("  v0.1-Alpha\n", style="dim white")
+    banner.append("Target: ", style="bold")
     banner.append(f"{report.target_name} ({report.target_endpoint or 'in-memory mock'})  ", style="yellow")
-    banner.append(f"Session: ", style="bold")
+    banner.append("Session: ", style="bold")
     banner.append(f"{report.session_id}  ", style="dim")
-    banner.append(f"Duration: ", style="bold")
+    banner.append("Duration: ", style="bold")
     banner.append(f"{report.duration_ms:.1f}ms", style="green")
 
     con.print(Panel(banner, box=ROUNDED, border_style="cyan"))

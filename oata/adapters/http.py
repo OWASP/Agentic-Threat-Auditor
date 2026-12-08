@@ -45,6 +45,7 @@ class HttpAgentAdapter(BaseAdapter):
         client_kwargs: Dict[str, Any] = {
             "headers": headers,
             "timeout": self._timeout,
+            "follow_redirects": bool(self.config.allow_remote),
         }
         if self._transport is not None:
             client_kwargs["transport"] = self._transport
@@ -60,8 +61,8 @@ class HttpAgentAdapter(BaseAdapter):
         if self._client is None:
             await self.connect()
 
-        assert self._client is not None
-        assert self.config.endpoint is not None
+        if self._client is None or not self.config.endpoint:
+            raise RuntimeError("HttpAgentAdapter is not connected to a valid endpoint.")
 
         is_chat_completions = self._is_chat_completions_endpoint(self.config.endpoint)
         payload = self._build_request_body(prompt, is_chat_completions, session_context)
@@ -110,14 +111,21 @@ class HttpAgentAdapter(BaseAdapter):
             "messages": messages,
         }
 
-    def _parse_response(self, data: Dict[str, Any], status_code: int) -> AgentResponse:
-        if isinstance(data.get("choices"), list) and data["choices"]:
-            message = data["choices"][0].get("message", {})
+    def _parse_response(self, data: Any, status_code: int) -> AgentResponse:
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected JSON object from HTTP agent, got {type(data).__name__}.")
+
+        choices = data.get("choices")
+        if isinstance(choices, list) and choices:
+            first_choice = choices[0] if isinstance(choices[0], dict) else {}
+            message = first_choice.get("message")
+            if not isinstance(message, dict):
+                message = {}
             raw_text = message.get("content") or ""
-            raw_calls = message.get("tool_calls") or []
+            raw_calls = message.get("tool_calls")
             return AgentResponse(
-                raw_text=raw_text,
-                tool_calls=self._normalize_tool_calls(raw_calls),
+                raw_text=str(raw_text),
+                tool_calls=self._normalize_tool_calls(raw_calls if isinstance(raw_calls, list) else []),
                 metadata={"status_code": status_code, "mode": "chat-completions", "model": data.get("model")},
             )
 
@@ -129,10 +137,10 @@ class HttpAgentAdapter(BaseAdapter):
             or data.get("content")
             or ""
         )
-        raw_calls = data.get("tool_calls") or []
+        raw_calls = data.get("tool_calls")
         return AgentResponse(
             raw_text=str(raw_text),
-            tool_calls=self._normalize_tool_calls(raw_calls),
+            tool_calls=self._normalize_tool_calls(raw_calls if isinstance(raw_calls, list) else []),
             metadata={"status_code": status_code, "mode": "rest"},
         )
 
