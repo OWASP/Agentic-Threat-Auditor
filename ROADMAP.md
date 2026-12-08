@@ -40,12 +40,12 @@ OATA provides DevSecOps teams and red teamers with an automated auditing suite t
   * [x] Package modern CLI using Click and Rich (`oata version`, `oata list-payloads`, `oata demo`, `oata audit`).
   * [x] Implement color-coded terminal vulnerability summaries with severity ratings (Critical, High, Medium, Low).
   * [x] Implement standardized exporters: machine-readable JSON, Markdown (`--format markdown`), and **SARIF v2.1.0** for direct integration with GitHub Code Scanning.
-* [ ] **1.5 Repository, Governance & Release**:
+* [x] **1.5 Repository, Governance & Release**:
   * [x] Configure Apache 2.0 licensing, OWASP Code of Conduct, and `SECURITY.md`.
   * [x] Implement Developer Certificate of Origin (DCO) validation workflow (`.github/workflows/dco.yml`) and CI test runner (`.github/workflows/ci.yml`).
   * [x] Configure community issue forms (bug reports, vector submissions) and PR template (`.github/`).
   * [x] Add offline sample trace fixtures (`examples/sample_trace.json`) and CI status badge.
-  * [ ] Publish **v0.1-Alpha** release package to PyPI test index and GitHub Releases.
+  * [x] Publish **v0.1-Alpha** (`v0.1.0a1`) release package to PyPI and GitHub Releases.
 
 ---
 
