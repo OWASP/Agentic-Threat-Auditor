@@ -39,7 +39,7 @@ OATA provides DevSecOps teams and red teamers with an automated auditing suite t
 * [x] **1.4 Python CLI (`oata`) & Reporting**:
   * [x] Package modern CLI using Click and Rich (`oata version`, `oata list-payloads`, `oata demo`, `oata audit`).
   * [x] Implement color-coded terminal vulnerability summaries with severity ratings (Critical, High, Medium, Low).
-  * [x] Implement standardized exporters: machine-readable JSON and **SARIF v2.1.0** for direct integration with GitHub Code Scanning.
+  * [x] Implement standardized exporters: machine-readable JSON, Markdown (`--format markdown`), and **SARIF v2.1.0** for direct integration with GitHub Code Scanning.
 * [ ] **1.5 Repository, Governance & Release**:
   * [x] Configure Apache 2.0 licensing, OWASP Code of Conduct, and `SECURITY.md`.
   * [x] Implement Developer Certificate of Origin (DCO) validation workflow (`.github/workflows/dco.yml`) and CI test runner (`.github/workflows/ci.yml`).
@@ -64,7 +64,8 @@ OATA provides DevSecOps teams and red teamers with an automated auditing suite t
   * [ ] Implement grammar-aware parameter mutation based on Pydantic/JSON tool schemas.
   * [ ] Test for type confusion, path traversal injection in tool arguments, and unexpected argument injection.
 * [ ] **2.4 Model Context Protocol (MCP) Auditor**:
-  * [ ] Native adapter to connect to local MCP servers (stdio and SSE transports).
+  * [x] Native adapter to connect to local MCP servers over `stdio` transport (`McpAgentAdapter` in `oata/adapters/mcp.py`).
+  * [ ] Add MCP `SSE` / Streamable HTTP transport support.
   * [ ] Audit exposed tool schemas, resources, and prompts for excessive authority and SSRF attack surfaces.
 * [ ] **2.5 Automated Regression Suite & v1.0-Beta**:
   * [ ] Benchmark detection accuracy and false-positive rates across simulated multi-hop agent pipelines.

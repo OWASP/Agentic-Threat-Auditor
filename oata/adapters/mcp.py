@@ -167,8 +167,12 @@ class McpAgentAdapter(BaseAdapter):
                 if not text:
                     continue
 
-                data = json.loads(text)
-                if data.get("id") != req_id:
+                try:
+                    data = json.loads(text)
+                except json.JSONDecodeError:
+                    # Skip non-JSON stdout lines emitted by server startup banners
+                    continue
+                if not isinstance(data, dict) or data.get("id") != req_id:
                     continue
 
                 if "error" in data and data["error"] is not None:

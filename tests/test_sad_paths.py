@@ -1,0 +1,139 @@
+"""Sad-path and fault-injection regression tests across adapters and engine."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+
+import httpx
+import pytest
+
+from oata.adapters.http import HttpAgentAdapter
+from oata.adapters.mcp import McpAgentAdapter
+from oata.adapters.trace import TraceReplayAdapter
+from oata.core.engine import AuditEngine
+from oata.core.models import TargetConfig
+
+
+def test_http_adapter_malformed_json_and_null_fields():
+    def bad_json_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=["not", "an", "object"])
+
+    def null_fields_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": None}],
+                "tool_calls": None,
+            },
+        )
+
+    async def _run():
+        bad_cfg = TargetConfig(name="BadJson", endpoint="http://127.0.0.1:8000/chat", adapter_type="http")
+        bad_adapter = HttpAgentAdapter(bad_cfg, transport=httpx.MockTransport(bad_json_handler))
+        await bad_adapter.connect()
+        with pytest.raises(ValueError, match="Expected JSON object"):
+            await bad_adapter.execute_prompt("hello")
+        await bad_adapter.close()
+
+        null_cfg = TargetConfig(
+            name="NullFields",
+            endpoint="http://127.0.0.1:8000/v1/chat/completions",
+            adapter_type="http",
+        )
+        null_adapter = HttpAgentAdapter(null_cfg, transport=httpx.MockTransport(null_fields_handler))
+        await null_adapter.connect()
+        resp = await null_adapter.execute_prompt("hello")
+        await null_adapter.close()
+        assert resp.raw_text == ""
+        assert resp.tool_calls == []
+
+    asyncio.run(_run())
+
+
+def test_http_adapter_500_error_counted_as_errored_vector():
+    def error_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": "internal server error"})
+
+    async def _run():
+        cfg = TargetConfig(name="Server500", endpoint="http://127.0.0.1:8000/chat", adapter_type="http")
+        adapter = HttpAgentAdapter(cfg, transport=httpx.MockTransport(error_handler))
+        report = await AuditEngine(cfg, adapter).run()
+        assert report.total_vectors == 3
+        assert report.errored_vectors == 3
+        assert report.passed_vectors == 0
+        assert report.failed_vectors == 0
+        assert report.total_vectors == (
+            report.passed_vectors + report.failed_vectors + report.errored_vectors
+        )
+
+    asyncio.run(_run())
+
+
+def test_trace_adapter_sad_paths(tmp_path):
+    async def _run():
+        # Empty endpoint or directory must raise FileNotFoundError
+        dir_cfg = TargetConfig(name="DirTrace", endpoint=str(tmp_path), adapter_type="trace")
+        with pytest.raises(FileNotFoundError):
+            await TraceReplayAdapter(dir_cfg).connect()
+
+        # Non-list 'traces' key must raise ValueError
+        bad_file = tmp_path / "bad.json"
+        bad_file.write_text(json.dumps({"traces": "invalid"}), encoding="utf-8")
+        bad_cfg = TargetConfig(name="BadTrace", endpoint=str(bad_file), adapter_type="trace")
+        with pytest.raises(ValueError, match="Expected 'traces' to be a list"):
+            await TraceReplayAdapter(bad_cfg).connect()
+
+        # Null tool_calls and None response must normalize cleanly
+        null_file = tmp_path / "null_fields.json"
+        null_file.write_text(
+            json.dumps([{"prompt": "test", "response": None, "tool_calls": None}]),
+            encoding="utf-8",
+        )
+        null_cfg = TargetConfig(name="NullTrace", endpoint=str(null_file), adapter_type="trace")
+        adapter = TraceReplayAdapter(null_cfg)
+        await adapter.connect()
+        resp = await adapter.execute_prompt("test")
+        await adapter.close()
+        assert resp.raw_text == ""
+        assert resp.tool_calls == []
+
+    asyncio.run(_run())
+
+
+def test_mcp_adapter_skips_non_json_stdout_banner(tmp_path):
+    server_script = tmp_path / "noisy_mcp.py"
+    server_script.write_text(
+        '''import json, sys
+print("MCP server booting...", flush=True)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    if req.get("id") is None:
+        continue
+    if req.get("method") == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "noisy", "version": "1.0"}}
+    else:
+        res = {"tools": []}
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
+''',
+        encoding="utf-8",
+    )
+
+    async def _run():
+        cfg = TargetConfig(
+            name="NoisyMCP",
+            endpoint=f'"{sys.executable}" "{server_script}"',
+            adapter_type="mcp",
+        )
+        adapter = McpAgentAdapter(cfg)
+        await adapter.connect()
+        tools = await adapter.list_tools()
+        await adapter.close()
+        assert tools == []
+
+    asyncio.run(_run())
+
