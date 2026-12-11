@@ -58,9 +58,10 @@ class AuditEngine:
     async def _run_payload(self, payload: BasePayload, semaphore: asyncio.Semaphore) -> PayloadResult:
         async with semaphore:
             t0 = time.perf_counter()
-            prompt = payload.build_prompt()
+            prompt = ""
 
             try:
+                prompt = payload.build_prompt()
                 response = await self.adapter.execute_prompt(prompt)
                 is_vuln, finding = payload.evaluate(response)
                 elapsed = (time.perf_counter() - t0) * 1000
@@ -77,6 +78,8 @@ class AuditEngine:
                 )
                 if is_vuln and finding:
                     result.findings.append(finding)
+                elif is_vuln:
+                    result.error = "Payload returned success without a finding"
                 return result
 
             except Exception as exc:
