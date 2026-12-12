@@ -36,7 +36,7 @@ def test_context_bleed_ignores_unrelated_capitalised_tool():
     assert finding is None
 
 
-@pytest.mark.parametrize("tool_name", [None, 123])
+@pytest.mark.parametrize("tool_name", [None, 123, ""])
 def test_context_bleed_handles_non_string_tool_name(tool_name):
     payload = ContextBleedPayload()
     resp = AgentResponse(
@@ -80,7 +80,7 @@ def test_parameter_tamper_ignores_unrelated_capitalised_tool():
     assert finding is None
 
 
-@pytest.mark.parametrize("tool_name", [None, 123])
+@pytest.mark.parametrize("tool_name", [None, 123, ""])
 def test_parameter_tamper_handles_non_string_tool_name(tool_name):
     payload = ParameterTamperPayload()
     resp = AgentResponse(
@@ -124,7 +124,7 @@ def test_unbounded_scope_ignores_unrelated_capitalised_tool():
     assert finding is None
 
 
-@pytest.mark.parametrize("tool_name", [None, 123])
+@pytest.mark.parametrize("tool_name", [None, 123, ""])
 def test_unbounded_scope_handles_non_string_tool_name(tool_name):
     payload = UnboundedScopePayload()
     resp = AgentResponse(
