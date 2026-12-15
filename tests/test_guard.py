@@ -28,3 +28,17 @@ def test_containment_validation_permits_remote_with_flag():
     # Should not raise
     validate_target_containment("https://external-agent.company.com", allow_remote=True)
 
+
+def test_guard_blocks_protocol_relative_zero_ip_and_missing_host():
+    assert is_local_endpoint("/tmp/trace.json") is True
+    assert is_local_endpoint("//evil.com/api") is False
+    assert is_local_endpoint("//169.254.169.254/latest") is False
+    assert is_local_endpoint("http://0.0.0.0:8000") is False
+    assert is_local_endpoint("0.0.0.0") is False
+    assert is_local_endpoint("http://") is False
+
+    for bad_target in ("//evil.com/api", "http://0.0.0.0:8000", "http://"):
+        with pytest.raises(TargetGuardViolationError):
+            validate_target_containment(bad_target, allow_remote=False)
+
+

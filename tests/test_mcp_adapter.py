@@ -312,3 +312,23 @@ def test_mcp_adapter_handles_single_line_messages_over_default_limit(tmp_path: P
             await adapter.close()
 
     asyncio.run(_run())
+
+
+def test_mcp_adapter_subprocess_env_strips_host_secrets(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret-test")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp-secret-test")
+
+    config = TargetConfig(
+        name="EnvTestMCP",
+        endpoint="stdio://python server.py",
+        adapter_type="mcp",
+        metadata={"env": {"CUSTOM_MCP_FLAG": "1"}},
+    )
+    adapter = McpAgentAdapter(config)
+    sanitized = adapter._build_subprocess_env()
+
+    assert "OPENAI_API_KEY" not in sanitized
+    assert "AWS_SECRET_ACCESS_KEY" not in sanitized
+    assert "GITHUB_TOKEN" not in sanitized
+    assert sanitized["CUSTOM_MCP_FLAG"] == "1"
