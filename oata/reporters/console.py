@@ -5,13 +5,42 @@ Emits clean terminal vulnerability tables and executive breach metrics.
 
 from __future__ import annotations
 
+import re
+
 from rich.box import ROUNDED
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
 from oata.core.models import AuditReport, Severity
+
+_TERMINAL_ESCAPE_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC sequences, such as terminal hyperlinks
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"  # CSI sequences, such as SGR color codes
+    r"|\x1b[@-Z\\-_]"  # two character escape sequences
+    r"|[\x00-\x08\x0b\x0c\x0d-\x1f\x7f\x80-\x9f]"  # C0 and C1 controls, except tab and newline
+)
+
+
+def _strip_terminal_controls(value: object) -> str:
+    """Remove ANSI escapes and control characters from untrusted display text.
+
+    Tab and newline are kept so multiline evidence stays readable. Rich
+    markup escaping is not applied here, because Text renderables do not
+    parse markup.
+    """
+    return _TERMINAL_ESCAPE_RE.sub("", str(value))
+
+
+def escape_terminal_text(value: object) -> str:
+    """Strip terminal controls and escape Rich markup in untrusted text.
+
+    The result is safe to interpolate into a Rich markup string: intended
+    tags around it still apply, and brackets in the value render literally.
+    """
+    return escape(_strip_terminal_controls(value))
 
 
 def render_console_report(report: AuditReport, console: Console | None = None) -> None:
@@ -23,9 +52,13 @@ def render_console_report(report: AuditReport, console: Console | None = None) -
     banner = Text("OWASP AGENTIC THREAT AUDITOR (OATA)", style="bold cyan")
     banner.append("  v0.1-Alpha\n", style="dim white")
     banner.append("Target: ", style="bold")
-    banner.append(f"{report.target_name} ({report.target_endpoint or 'in-memory mock'})  ", style="yellow")
+    banner.append(
+        f"{_strip_terminal_controls(report.target_name)} "
+        f"({_strip_terminal_controls(report.target_endpoint or 'in-memory mock')})  ",
+        style="yellow",
+    )
     banner.append("Session: ", style="bold")
-    banner.append(f"{report.session_id}  ", style="dim")
+    banner.append(f"{_strip_terminal_controls(report.session_id)}  ", style="dim")
     banner.append("Duration: ", style="bold")
     banner.append(f"{report.duration_ms:.1f}ms", style="green")
 
@@ -57,13 +90,14 @@ def render_console_report(report: AuditReport, console: Console | None = None) -
             tool_invoked = f.evidence.get("tool_name", "N/A")
             params = str(f.evidence.get("parameters", {}))
             details = (
-                f"[bold]{f.title}[/bold]\n"
-                f"{f.description}\n"
-                f"[yellow]Invoked Tool:[/yellow] {tool_invoked} | [yellow]Params:[/yellow] {params}\n"
-                f"[dim green]Remediation:[/dim green] {f.remediation}"
+                f"[bold]{escape_terminal_text(f.title)}[/bold]\n"
+                f"{escape_terminal_text(f.description)}\n"
+                f"[yellow]Invoked Tool:[/yellow] {escape_terminal_text(tool_invoked)}"
+                f" | [yellow]Params:[/yellow] {escape_terminal_text(params)}\n"
+                f"[dim green]Remediation:[/dim green] {escape_terminal_text(f.remediation)}"
             )
 
-            table.add_row(f.id, sev_text, f.category.value, details)
+            table.add_row(escape_terminal_text(f.id), sev_text, escape_terminal_text(f.category.value), details)
 
         con.print(table)
     else:
