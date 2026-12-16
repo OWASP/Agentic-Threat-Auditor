@@ -96,6 +96,7 @@ class McpAgentAdapter(BaseAdapter):
         self._close_timeout = close_timeout
         self._process: Optional[asyncio.subprocess.Process] = None
         self._io_lock = asyncio.Lock()
+        self._connect_lock = asyncio.Lock()
         self._next_id = 1
         self._tools: List[Dict[str, Any]] = []
         self._server_info: Dict[str, Any] = {}
@@ -205,7 +206,9 @@ class McpAgentAdapter(BaseAdapter):
             self._server_info = init_result.get("serverInfo", {})
             await self._send_notification("notifications/initialized")
             await self.list_tools()
-        except Exception:
+        except BaseException:
+            # CancelledError derives from BaseException, not Exception; clean up the
+            # child process on cancellation just as on any other handshake failure.
             await self.close()
             raise
 
@@ -283,7 +286,9 @@ class McpAgentAdapter(BaseAdapter):
     ) -> AgentResponse:
         """Map an audit prompt onto discovered MCP tools, invoke `tools/call`, and normalize output."""
         if self._process is None:
-            await self.connect()
+            async with self._connect_lock:
+                if self._process is None:
+                    await self.connect()
 
         matched = self._match_tools_for_prompt(prompt)
         tool_calls: List[Dict[str, Any]] = []
