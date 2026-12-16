@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -224,6 +226,58 @@ def test_mcp_adapter_connect_closes_process_on_handshake_failure(tmp_path: Path)
             await adapter.connect()
 
         assert adapter._process is None
+
+    asyncio.run(_run())
+
+
+def _pid_is_running(pid: int) -> bool:
+    if os.name == "nt":
+        out = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+        return str(pid) in out
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def test_mcp_adapter_connect_cancellation_terminates_process(tmp_path: Path):
+    pid_file = tmp_path / "server.pid"
+    slow_server = tmp_path / "slow_init_mcp_server.py"
+    slow_server.write_text(
+        "import os, sys, time\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "sys.stdin.readline()\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+
+    async def _run():
+        endpoint = f'stdio://"{sys.executable}" "{slow_server}"'
+        config = TargetConfig(name="SlowMCP", endpoint=endpoint, adapter_type="mcp")
+        adapter = McpAgentAdapter(config, request_timeout=30.0, close_timeout=1.0)
+
+        task = asyncio.create_task(adapter.connect())
+        for _ in range(100):
+            if pid_file.exists():
+                break
+            await asyncio.sleep(0.05)
+        assert pid_file.exists()
+        pid = int(pid_file.read_text(encoding="utf-8"))
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert adapter._process is None
+        assert not _pid_is_running(pid)
 
     asyncio.run(_run())
 
