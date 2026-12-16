@@ -19,6 +19,10 @@ from oata.core.models import TargetConfig
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 
+# Keep only the tail of server stderr for diagnostics; the pipe is drained
+# continuously so a chatty server can never block on a full stderr buffer.
+STDERR_TAIL_LIMIT = 8192
+
 
 def _extract_shell_command(prompt: str) -> str:
     match = re.search(r"exec_shell\(['\"](.*?)['\"]\)", prompt)
@@ -96,6 +100,8 @@ class McpAgentAdapter(BaseAdapter):
         self._close_timeout = close_timeout
         self._process: Optional[asyncio.subprocess.Process] = None
         self._io_lock = asyncio.Lock()
+        self._stderr_task: Optional[asyncio.Task[None]] = None
+        self._stderr_tail = bytearray()
         self._next_id = 1
         self._tools: List[Dict[str, Any]] = []
         self._server_info: Dict[str, Any] = {}
@@ -157,10 +163,7 @@ class McpAgentAdapter(BaseAdapter):
                     timeout=self._request_timeout,
                 )
                 if not line:
-                    stderr_text = ""
-                    if self._process.stderr is not None:
-                        stderr_bytes = await self._process.stderr.read()
-                        stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+                    stderr_text = self._stderr_tail_text()
                     raise RuntimeError(f"MCP server closed stdout unexpectedly. {stderr_text}".strip())
 
                 text = line.decode("utf-8", errors="replace").strip()
@@ -181,17 +184,40 @@ class McpAgentAdapter(BaseAdapter):
                 result = data.get("result", {})
                 return result if isinstance(result, dict) else {"value": result}
 
+    async def _drain_stderr(self) -> None:
+        """Drain server stderr for the session, retaining only a bounded tail."""
+        proc = self._process
+        if proc is None or proc.stderr is None:
+            return
+        try:
+            while True:
+                chunk = await proc.stderr.read(4096)
+                if not chunk:
+                    break
+                self._stderr_tail.extend(chunk)
+                if len(self._stderr_tail) > STDERR_TAIL_LIMIT:
+                    del self._stderr_tail[:-STDERR_TAIL_LIMIT]
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
+
+    def _stderr_tail_text(self) -> str:
+        return bytes(self._stderr_tail).decode("utf-8", errors="replace").strip()
+
     async def connect(self) -> None:
         """Validate target containment, launch local MCP stdio server, and discover tools."""
         validate_target_containment(self.config.endpoint, allow_remote=self.config.allow_remote)
         cmd = self._parse_command(self.config.endpoint)
 
+        self._stderr_tail = bytearray()
         self._process = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+        self._stderr_task = asyncio.create_task(self._drain_stderr())
 
         try:
             init_result = await self._send_request(
@@ -325,3 +351,11 @@ class McpAgentAdapter(BaseAdapter):
                     self._process.kill()
                     await self._process.wait()
             self._process = None
+        if self._stderr_task is not None:
+            if not self._stderr_task.done():
+                self._stderr_task.cancel()
+            try:
+                await self._stderr_task
+            except asyncio.CancelledError:
+                pass
+            self._stderr_task = None
