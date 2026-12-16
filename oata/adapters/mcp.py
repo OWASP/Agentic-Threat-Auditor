@@ -18,6 +18,9 @@ from oata.core.guard import validate_target_containment
 from oata.core.models import TargetConfig
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
+# JSON-RPC over stdio is newline-delimited. Allow single responses larger than the
+# 64 KiB asyncio default while keeping memory bounded by this explicit limit.
+MCP_STREAM_LIMIT = 1024 * 1024
 
 
 def _extract_shell_command(prompt: str) -> str:
@@ -191,6 +194,7 @@ class McpAgentAdapter(BaseAdapter):
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            limit=MCP_STREAM_LIMIT,
         )
 
         try:
