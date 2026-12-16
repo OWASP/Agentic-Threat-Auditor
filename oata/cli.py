@@ -25,6 +25,7 @@ from oata.reporters.markdown import export_markdown_report
 from oata.reporters.sarif import export_sarif_report
 
 console = Console()
+stderr_console = Console(stderr=True)
 
 
 @click.group()
@@ -87,7 +88,8 @@ def list_payloads_cmd(show_all: bool) -> None:
 )
 def demo_cmd(output_format: str, output_file: Optional[str]) -> None:
     """Run zero-dependency end-to-end simulated audit against built-in mock target."""
-    console.print("[dim cyan][*] Initializing built-in mock target with intentional OWASP LLM08 flaws...[/dim cyan]")
+    status_console = console if output_format.lower() == "console" else stderr_console
+    status_console.print("[dim cyan][*] Initializing built-in mock target with intentional OWASP LLM08 flaws...[/dim cyan]")
     target = TargetConfig(name="MockVulnerableAgent", endpoint="mock://localhost", adapter_type="mock")
     adapter = MockAgentAdapter(target)
     engine = AuditEngine(target, adapter)
