@@ -1,5 +1,7 @@
 """Tests for Click CLI commands."""
 
+import json
+
 from click.testing import CliRunner
 from oata.cli import main
 
@@ -34,8 +36,30 @@ def test_cli_demo_json():
     runner = CliRunner()
     result = runner.invoke(main, ["demo", "--format", "json"])
     assert result.exit_code == 0
-    assert '"session_id":' in result.output
-    assert '"findings":' in result.output
+    payload = json.loads(result.stdout)
+    assert "session_id" in payload
+    assert len(payload["findings"]) == 3
+    assert "Initializing built-in mock target" not in result.stdout
+    assert "Initializing built-in mock target" in result.stderr
+
+
+def test_cli_demo_sarif():
+    runner = CliRunner()
+    result = runner.invoke(main, ["demo", "--format", "sarif"])
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["version"] == "2.1.0"
+    assert payload["runs"]
+    assert "Initializing built-in mock target" not in result.stdout
+    assert "Initializing built-in mock target" in result.stderr
+
+
+def test_cli_demo_markdown_keeps_stdout_clean():
+    runner = CliRunner()
+    result = runner.invoke(main, ["demo", "--format", "markdown"])
+    assert result.exit_code == 0
+    assert "Initializing built-in mock target" not in result.stdout
+    assert "Initializing built-in mock target" in result.stderr
 
 
 def test_cli_target_guard_rejection():
