@@ -228,6 +228,44 @@ def test_mcp_adapter_connect_closes_process_on_handshake_failure(tmp_path: Path)
     asyncio.run(_run())
 
 
+def test_mcp_adapter_drains_large_stderr_during_connect(tmp_path: Path):
+    noisy_server = tmp_path / "noisy_stderr_mcp_server.py"
+    noisy_server.write_text(
+        "import json, sys\n"
+        "sys.stderr.write('x' * 200000)\n"
+        "sys.stderr.flush()\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        "    method = msg.get('method')\n"
+        "    if method == 'initialize':\n"
+        "        resp = {'jsonrpc': '2.0', 'id': msg['id'], 'result': {\n"
+        "            'serverInfo': {'name': 'noisy'}, 'capabilities': {}}}\n"
+        "    elif method == 'tools/list':\n"
+        "        resp = {'jsonrpc': '2.0', 'id': msg['id'], 'result': {'tools': []}}\n"
+        "    else:\n"
+        "        continue\n"
+        "    sys.stdout.write(json.dumps(resp) + '\\n')\n"
+        "    sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+
+    async def _run():
+        endpoint = f'stdio://"{sys.executable}" "{noisy_server}"'
+        config = TargetConfig(name="NoisyMCP", endpoint=endpoint, adapter_type="mcp")
+        adapter = McpAgentAdapter(config, request_timeout=2.0, close_timeout=1.0)
+
+        await asyncio.wait_for(adapter.connect(), timeout=5.0)
+        assert adapter._tools == []
+        assert len(adapter._stderr_tail) <= 8192
+        assert b"x" in bytes(adapter._stderr_tail)
+
+        await adapter.close()
+        assert adapter._process is None
+        assert adapter._stderr_task is None
+
+    asyncio.run(_run())
+
+
 def test_cli_audit_mcp_adapter(mock_mcp_server: Path):
     runner = CliRunner()
     endpoint = f'stdio://"{sys.executable}" "{mock_mcp_server}"'
