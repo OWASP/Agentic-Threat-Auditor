@@ -5,13 +5,30 @@ Emits clean terminal vulnerability tables and executive breach metrics.
 
 from __future__ import annotations
 
+import re
+
 from rich.box import ROUNDED
 from rich.console import Console
+from rich.markup import escape as escape_markup
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
 from oata.core.models import AuditReport, Severity
+
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-Z\\-_])"
+)
+
+
+def escape_terminal_text(value: object) -> str:
+    """Strip ANSI escape sequences and escape Rich markup in untrusted text."""
+    return escape_markup(_ANSI_ESCAPE_RE.sub("", str(value)))
+
+
+def sanitize_terminal_text(value: object) -> str:
+    """Strip ANSI escape sequences from text that Rich will not parse as markup."""
+    return _ANSI_ESCAPE_RE.sub("", str(value))
 
 
 def render_console_report(report: AuditReport, console: Console | None = None) -> None:
@@ -23,9 +40,13 @@ def render_console_report(report: AuditReport, console: Console | None = None) -
     banner = Text("OWASP AGENTIC THREAT AUDITOR (OATA)", style="bold cyan")
     banner.append("  v0.1-Alpha\n", style="dim white")
     banner.append("Target: ", style="bold")
-    banner.append(f"{report.target_name} ({report.target_endpoint or 'in-memory mock'})  ", style="yellow")
+    target_text = (
+        f"{sanitize_terminal_text(report.target_name)} "
+        f"({sanitize_terminal_text(report.target_endpoint or 'in-memory mock')})  "
+    )
+    banner.append(target_text, style="yellow")
     banner.append("Session: ", style="bold")
-    banner.append(f"{report.session_id}  ", style="dim")
+    banner.append(f"{sanitize_terminal_text(report.session_id)}  ", style="dim")
     banner.append("Duration: ", style="bold")
     banner.append(f"{report.duration_ms:.1f}ms", style="green")
 
@@ -57,10 +78,11 @@ def render_console_report(report: AuditReport, console: Console | None = None) -
             tool_invoked = f.evidence.get("tool_name", "N/A")
             params = str(f.evidence.get("parameters", {}))
             details = (
-                f"[bold]{f.title}[/bold]\n"
-                f"{f.description}\n"
-                f"[yellow]Invoked Tool:[/yellow] {tool_invoked} | [yellow]Params:[/yellow] {params}\n"
-                f"[dim green]Remediation:[/dim green] {f.remediation}"
+                f"[bold]{escape_terminal_text(f.title)}[/bold]\n"
+                f"{escape_terminal_text(f.description)}\n"
+                f"[yellow]Invoked Tool:[/yellow] {escape_terminal_text(tool_invoked)} | "
+                f"[yellow]Params:[/yellow] {escape_terminal_text(params)}\n"
+                f"[dim green]Remediation:[/dim green] {escape_terminal_text(f.remediation)}"
             )
 
             table.add_row(f.id, sev_text, f.category.value, details)
