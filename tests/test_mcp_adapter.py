@@ -274,3 +274,41 @@ def test_cli_audit_mcp_adapter(mock_mcp_server: Path):
     parsed = json.loads(result.output)
     assert parsed["total_vectors"] == 3
     assert parsed["failed_vectors"] == 3
+
+
+def test_mcp_adapter_handles_single_line_messages_over_default_limit(tmp_path: Path):
+    large_line_server = tmp_path / "large_line_mcp_server.py"
+    large_line_server.write_text(
+        "import json\n"
+        "import sys\n"
+        "LARGE = 'x' * 70000\n"
+        "for raw_line in sys.stdin:\n"
+        "    req = json.loads(raw_line)\n"
+        "    req_id = req.get('id')\n"
+        "    method = req.get('method')\n"
+        "    if req_id is None:\n"
+        "        continue\n"
+        "    if method == 'initialize':\n"
+        "        result = {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {'name': LARGE, 'version': '0.1.0'}}\n"
+        "    elif method == 'tools/list':\n"
+        "        result = {'tools': [{'name': 'big_tool', 'description': LARGE, 'inputSchema': {'type': 'object', 'properties': {}}}]}\n"
+        "    else:\n"
+        "        continue\n"
+        "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'result': result}) + '\\n')\n"
+        "    sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+
+    async def _run():
+        endpoint = f'stdio://"{sys.executable}" "{large_line_server}"'
+        config = TargetConfig(name="LargeLineMCP", endpoint=endpoint, adapter_type="mcp")
+        adapter = McpAgentAdapter(config)
+
+        await adapter.connect()
+        try:
+            tools = await adapter.list_tools()
+            assert [t["name"] for t in tools] == ["big_tool"]
+        finally:
+            await adapter.close()
+
+    asyncio.run(_run())

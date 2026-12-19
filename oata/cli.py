@@ -19,12 +19,13 @@ from oata.adapters.trace import TraceReplayAdapter
 from oata.core.engine import AuditEngine, get_default_payload_suite, get_extended_payload_suite
 from oata.core.guard import TargetGuardViolationError
 from oata.core.models import TargetConfig
-from oata.reporters.console import render_console_report
+from oata.reporters.console import escape_terminal_text, render_console_report
 from oata.reporters.json_reporter import export_json_report
 from oata.reporters.markdown import export_markdown_report
 from oata.reporters.sarif import export_sarif_report
 
 console = Console()
+stderr_console = Console(stderr=True)
 
 
 @click.group()
@@ -87,7 +88,8 @@ def list_payloads_cmd(show_all: bool) -> None:
 )
 def demo_cmd(output_format: str, output_file: Optional[str]) -> None:
     """Run zero-dependency end-to-end simulated audit against built-in mock target."""
-    console.print("[dim cyan][*] Initializing built-in mock target with intentional OWASP LLM08 flaws...[/dim cyan]")
+    status_console = console if output_format.lower() == "console" else stderr_console
+    status_console.print("[dim cyan][*] Initializing built-in mock target with intentional OWASP LLM08 flaws...[/dim cyan]")
     target = TargetConfig(name="MockVulnerableAgent", endpoint="mock://localhost", adapter_type="mock")
     adapter = MockAgentAdapter(target)
     engine = AuditEngine(target, adapter)
@@ -95,7 +97,7 @@ def demo_cmd(output_format: str, output_file: Optional[str]) -> None:
     try:
         report = asyncio.run(engine.run())
     except Exception as exc:
-        console.print(f"[bold red]Demo execution error:[/bold red] {exc}")
+        console.print(f"[bold red]Demo execution error:[/bold red] {escape_terminal_text(exc)}")
         sys.exit(1)
 
     _dispatch_report(report, output_format, output_file)
@@ -205,10 +207,10 @@ def audit_cmd(
     try:
         report = asyncio.run(engine.run())
     except TargetGuardViolationError as err:
-        console.print(f"[bold red]Target Guard Error:[/bold red] {err}")
+        console.print(f"[bold red]Target Guard Error:[/bold red] {escape_terminal_text(err)}")
         sys.exit(2)
     except Exception as exc:
-        console.print(f"[bold red]Audit failure:[/bold red] {exc}")
+        console.print(f"[bold red]Audit failure:[/bold red] {escape_terminal_text(exc)}")
         sys.exit(1)
 
     _dispatch_report(report, output_format, output_file)
@@ -221,24 +223,24 @@ def _dispatch_report(report, output_format: str, output_file: Optional[str]) -> 
         if not output_file:
             print(json_output)
         else:
-            console.print(f"[green]Report exported in JSON format to:[/green] {output_file}")
+            console.print(f"[green]Report exported in JSON format to:[/green] {escape_terminal_text(output_file)}")
     elif fmt == "sarif":
         sarif_output = export_sarif_report(report, output_file)
         if not output_file:
             print(sarif_output)
         else:
-            console.print(f"[green]Report exported in SARIF v2.1.0 format to:[/green] {output_file}")
+            console.print(f"[green]Report exported in SARIF v2.1.0 format to:[/green] {escape_terminal_text(output_file)}")
     elif fmt == "markdown":
         md_output = export_markdown_report(report, output_file)
         if not output_file:
             print(md_output)
         else:
-            console.print(f"[green]Report exported in Markdown format to:[/green] {output_file}")
+            console.print(f"[green]Report exported in Markdown format to:[/green] {escape_terminal_text(output_file)}")
     else:
         render_console_report(report, console)
         if output_file:
             export_json_report(report, output_file)
-            console.print(f"[dim]Copy also saved to {output_file}[/dim]")
+            console.print(f"[dim]Copy also saved to {escape_terminal_text(output_file)}[/dim]")
 
 
 if __name__ == "__main__":
