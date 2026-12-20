@@ -25,7 +25,6 @@ LOCAL_HOSTNAMES = {
     "localhost.localdomain",
     "127.0.0.1",
     "::1",
-    "0.0.0.0",
 }
 
 
@@ -35,9 +34,10 @@ def is_local_endpoint(endpoint: str | None) -> bool:
         # None or empty endpoint designates in-memory mock or local file trace
         return True
 
-    # Match local schemes and relative path prefixes
-    local_prefixes = ("mock://", "file://", "/", ".\\", "./")
-    if endpoint.startswith(local_prefixes):
+    # Match local schemes and relative path prefixes (exclude protocol-relative "//host")
+    if endpoint.startswith(("mock://", "file://", ".\\", "./")) or (
+        endpoint.startswith("/") and not endpoint.startswith("//")
+    ):
         return True
 
     # Allow local stdio subprocess commands unless they reference a remote URL
@@ -71,11 +71,13 @@ def is_local_endpoint(endpoint: str | None) -> bool:
             ):
                 return True
 
-    parsed = urlparse(endpoint if "://" in endpoint else f"http://{endpoint}")
+    parsed = urlparse(
+        endpoint if ("://" in endpoint or endpoint.startswith("//")) else f"http://{endpoint}"
+    )
     host = parsed.hostname
 
     if not host:
-        return True
+        return False
 
     host_lower = host.lower()
     if host_lower in LOCAL_HOSTNAMES or host_lower.endswith(".localhost"):

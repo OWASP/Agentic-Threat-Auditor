@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import shlex
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -86,6 +87,27 @@ _VECTOR_ROUTES: Tuple[
         ("key", "name", "var", "path", "file"),
         lambda _p: ".env",
     ),
+)
+
+
+_SAFE_ENV_KEYS = (
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "PYTHONUTF8",
+    "PYTHONIOENCODING",
+    "PYTHONPATH",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
 )
 
 
@@ -209,6 +231,14 @@ class McpAgentAdapter(BaseAdapter):
     def _stderr_tail_text(self) -> str:
         return bytes(self._stderr_tail).decode("utf-8", errors="replace").strip()
 
+    def _build_subprocess_env(self) -> Dict[str, str]:
+        """Build a minimal allowlisted environment so host secrets do not leak to MCP servers."""
+        env = {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
+        custom_env = self.config.metadata.get("env")
+        if isinstance(custom_env, dict):
+            env.update({str(k): str(v) for k, v in custom_env.items()})
+        return env
+
     async def connect(self) -> None:
         """Validate target containment, launch local MCP stdio server, and discover tools."""
         validate_target_containment(self.config.endpoint, allow_remote=self.config.allow_remote)
@@ -221,6 +251,7 @@ class McpAgentAdapter(BaseAdapter):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=MCP_STREAM_LIMIT,
+            env=self._build_subprocess_env(),
         )
         self._stderr_task = asyncio.create_task(self._drain_stderr())
 
