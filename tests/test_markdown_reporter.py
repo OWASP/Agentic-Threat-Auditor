@@ -230,3 +230,11 @@ def test_markdown_nonstring_evidence_none_endpoint_and_empty_strings():
     assert "`in-memory mock`" in md_str
     assert "`{'count': 3, 'nested': [1, 2]}`" in md_str
     assert "**Remediation:**" in md_str
+
+
+def test_markdown_all_spaces_code_span_is_not_padded():
+    finding = _finding()
+    md_str = export_markdown_report(_report(finding, target_name="   "))
+
+    assert "`   `" in md_str
+    assert "`     `" not in md_str

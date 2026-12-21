@@ -20,7 +20,7 @@ def _markdown_code_span(value: object) -> str:
     text = _LINE_ENDING_RE.sub(" ", text)
     longest = max((len(match.group()) for match in _BACKTICK_RUN_RE.finditer(text)), default=0)
     fence = "`" * (longest + 1)
-    if text[:1] in {"`", " "} or text[-1:] in {"`", " "}:
+    if text.strip(" ") and (text[:1] in {"`", " "} or text[-1:] in {"`", " "}):
         text = f" {text} "
     return f"{fence}{text}{fence}"
 
