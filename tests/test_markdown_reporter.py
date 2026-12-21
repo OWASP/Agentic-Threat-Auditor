@@ -171,7 +171,7 @@ def test_markdown_description_and_remediation_neutralize_block_starts():
     md_str = export_markdown_report(_report(finding))
 
     assert "<script>" not in md_str
-    assert "<img" not in md_str
+    assert "<img src=x onerror=alert(1)>" not in md_str
     assert "\\<img src=x onerror=alert(1)\\>" in md_str
     assert "\\[link\\](http://evil.example)" in md_str
     assert "\\# Injected Heading" in md_str
@@ -193,7 +193,17 @@ def test_markdown_description_and_remediation_neutralize_block_starts():
     assert "\\> evil quote" in md_str
     assert "1\\. evil numbered" in md_str
     assert "\n evil indented" in md_str
-    for raw_line in ("# Injected Heading", "- injected list", "+ injected list", "> quoted text", "1. numbered item", "---", "===", "# Evil Heading", "- evil item"):
+    for raw_line in (
+        "# Injected Heading",
+        "- injected list",
+        "+ injected list",
+        "> quoted text",
+        "1. numbered item",
+        "---",
+        "===",
+        "# Evil Heading",
+        "- evil item",
+    ):
         assert f"\n{raw_line}" not in md_str
 
 
@@ -202,7 +212,7 @@ def test_markdown_backslash_is_escaped_before_punctuation():
     md_str = export_markdown_report(_report(finding))
 
     assert "a\\\\\\*b" in md_str
-    assert "a\\\\\\*b and \\\\# literal" in md_str
+    assert "a" + "\\" * 3 + "*b and " + "\\" * 3 + "# literal" in md_str
 
 
 def test_markdown_nonstring_evidence_none_endpoint_and_empty_strings():
