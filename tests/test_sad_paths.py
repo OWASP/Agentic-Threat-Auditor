@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 
 import httpx
 import pytest
@@ -134,6 +135,87 @@ for line in sys.stdin:
         tools = await adapter.list_tools()
         await adapter.close()
         assert tools == []
+
+    asyncio.run(_run())
+
+
+def test_mcp_adapter_skipped_line_cap_fails_banner_flood(tmp_path):
+    server_script = tmp_path / "banner_flood_mcp.py"
+    server_script.write_text(
+        '''import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    if req.get("id") is None:
+        continue
+    for _ in range(150):
+        print("banner line", flush=True)
+    if req.get("method") == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "flooding", "version": "1.0"}}
+    else:
+        res = {"tools": []}
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
+''',
+        encoding="utf-8",
+    )
+
+    async def _run():
+        cfg = TargetConfig(
+            name="BannerFloodMCP",
+            endpoint=f'"{sys.executable}" "{server_script}"',
+            adapter_type="mcp",
+        )
+        adapter = McpAgentAdapter(cfg, request_timeout=5.0, close_timeout=1.0)
+        try:
+            with pytest.raises(RuntimeError, match="skipped-line limit"):
+                await adapter.connect()
+            assert adapter._process is None
+        finally:
+            await adapter.close()
+
+    asyncio.run(_run())
+
+
+def test_mcp_adapter_overall_deadline_covers_banner_lines(tmp_path):
+    server_script = tmp_path / "slow_banner_mcp.py"
+    server_script.write_text(
+        '''import json, sys, time
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    if req.get("id") is None:
+        continue
+    if req.get("method") == "initialize":
+        for _ in range(12):
+            print("banner line", flush=True)
+            time.sleep(0.3)
+        res = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "slow-banners", "version": "1.0"}}
+    else:
+        res = {"tools": []}
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
+''',
+        encoding="utf-8",
+    )
+
+    async def _run():
+        cfg = TargetConfig(
+            name="SlowBannerMCP",
+            endpoint=f'"{sys.executable}" "{server_script}"',
+            adapter_type="mcp",
+        )
+        adapter = McpAgentAdapter(cfg, request_timeout=1.0, close_timeout=1.0)
+        started = time.monotonic()
+        try:
+            with pytest.raises(asyncio.TimeoutError):
+                await adapter.connect()
+            assert time.monotonic() - started < 2.5
+            assert adapter._process is None
+        finally:
+            await adapter.close()
 
     asyncio.run(_run())
 
