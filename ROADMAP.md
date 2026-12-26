@@ -54,15 +54,15 @@ OATA provides DevSecOps teams and red teamers with an automated auditing suite t
 > **Approved Milestone (PPS-157):**  
 > *"Develop native testing adapters for LangChain and CrewAI. Implement dynamic fuzzing for tool-call parameters. Release v1.0 Beta."*
 
-* [ ] **2.1 LangChain & LangGraph Native Adapter**:
-  * [ ] Intercept LangChain tool-call execution trees and callback handlers.
-  * [ ] Audit LangGraph state transition boundaries for unauthorized lateral state modification.
-* [ ] **2.2 CrewAI Multi-Agent Adapter**:
-  * [ ] Intercept inter-agent task delegation flows.
-  * [ ] Verify worker agent privilege containment when receiving delegated instructions from peer agents.
-* [ ] **2.3 Dynamic Parameter Fuzzing Engine**:
-  * [ ] Implement grammar-aware parameter mutation based on Pydantic/JSON tool schemas.
-  * [ ] Test for type confusion, path traversal injection in tool arguments, and unexpected argument injection.
+* [x] **2.1 LangChain & LangGraph Native Adapter**:
+  * [x] Intercept LangChain tool-call execution trees and callback handlers (`LangChainAdapter` and `OataLangChainCallback` in `oata/adapters/langchain.py`).
+  * [x] Audit LangGraph state transition boundaries for unauthorized lateral state modification.
+* [x] **2.2 CrewAI Multi-Agent Adapter**:
+  * [x] Intercept inter-agent task delegation flows (`CrewAIAdapter` in `oata/adapters/crewai.py`).
+  * [x] Verify worker agent privilege containment when receiving delegated instructions from peer agents.
+* [x] **2.3 Dynamic Parameter Fuzzing Engine**:
+  * [x] Implement grammar-aware parameter mutation based on Pydantic/JSON tool schemas (`mutate_tool_schema` and `DynamicParamFuzzerPayload` in `oata/payloads/param_fuzzer.py`).
+  * [x] Test for type confusion, path traversal injection in tool arguments, and unexpected argument injection.
 * [ ] **2.4 Model Context Protocol (MCP) Auditor**:
   * [x] Native adapter to connect to local MCP servers over `stdio` transport (`McpAgentAdapter` in `oata/adapters/mcp.py`).
   * [ ] Add MCP `SSE` / Streamable HTTP transport support.

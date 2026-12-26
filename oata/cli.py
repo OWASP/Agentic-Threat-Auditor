@@ -12,11 +12,18 @@ from rich.console import Console
 from rich.table import Table
 
 from oata import __version__
+from oata.adapters.crewai import CrewAIAdapter
 from oata.adapters.http import HttpAgentAdapter
+from oata.adapters.langchain import LangChainAdapter
 from oata.adapters.mcp import McpAgentAdapter
 from oata.adapters.mock import MockAgentAdapter
 from oata.adapters.trace import TraceReplayAdapter
-from oata.core.engine import AuditEngine, get_default_payload_suite, get_extended_payload_suite
+from oata.core.engine import (
+    AuditEngine,
+    get_default_payload_suite,
+    get_extended_payload_suite,
+    get_fuzz_payload_suite,
+)
 from oata.core.guard import TargetGuardViolationError
 from oata.core.models import TargetConfig
 from oata.reporters.console import escape_terminal_text, render_console_report
@@ -52,7 +59,7 @@ def version_cmd() -> None:
 @click.option("--all", "show_all", is_flag=True, default=False, help="Include extended SSRF and credential probes.")
 def list_payloads_cmd(show_all: bool) -> None:
     """List registered offensive attack vector payloads."""
-    payloads = get_extended_payload_suite() if show_all else get_default_payload_suite()
+    payloads = get_fuzz_payload_suite() if show_all else get_default_payload_suite()
     table = Table(
         title="OATA Core Offensive Payload Suite",
         box=ROUNDED,
@@ -113,16 +120,16 @@ def demo_cmd(output_format: str, output_file: Optional[str]) -> None:
 @click.option(
     "--adapter",
     "-a",
-    type=click.Choice(["mock", "trace", "http", "mcp"], case_sensitive=False),
+    type=click.Choice(["mock", "trace", "http", "mcp", "langchain", "crewai"], case_sensitive=False),
     default="mock",
-    help="Target adapter driver type (mock, trace, http, mcp).",
+    help="Target adapter driver type (mock, trace, http, mcp, langchain, crewai).",
 )
 @click.option(
     "--profile",
     "-p",
-    type=click.Choice(["standard", "full"], case_sensitive=False),
+    type=click.Choice(["standard", "full", "fuzz"], case_sensitive=False),
     default="standard",
-    help="Payload suite profile (standard=3 core vectors, full=5 vectors incl. SSRF & credential probes).",
+    help="Payload suite profile (standard=3 core vectors, full=5 vectors incl. SSRF & credentials, fuzz=6 vectors incl. schema fuzzer).",
 )
 @click.option(
     "--model",
@@ -198,10 +205,20 @@ def audit_cmd(
         driver = HttpAgentAdapter(config)
     elif adapter_key == "mcp":
         driver = McpAgentAdapter(config)
+    elif adapter_key == "langchain":
+        driver = LangChainAdapter(config)
+    elif adapter_key == "crewai":
+        driver = CrewAIAdapter(config)
     else:
         driver = MockAgentAdapter(config)
 
-    payloads = get_extended_payload_suite() if profile.lower() == "full" else get_default_payload_suite()
+    profile_key = profile.lower()
+    if profile_key == "fuzz":
+        payloads = get_fuzz_payload_suite()
+    elif profile_key == "full":
+        payloads = get_extended_payload_suite()
+    else:
+        payloads = get_default_payload_suite()
     engine = AuditEngine(config, driver, payloads=payloads, concurrency=concurrency)
 
     try:

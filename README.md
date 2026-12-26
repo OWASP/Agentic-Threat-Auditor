@@ -38,7 +38,7 @@ While static code analysis (SAST) tools inspect source code syntax, OATA dynamic
 
 - **Dynamic Middleware Fuzzing**: Probes live tool dispatch loops for parameter injection and type confusion.
 - **Safe Local Containment**: Defaults strictly to `localhost` and local mock environments to prevent unintended outbound execution.
-- **Pluggable Framework Adapters**: Native drivers for HTTP, Chat-Completions, Model Context Protocol (MCP `stdio`), offline traces, and upcoming LangChain, CrewAI, and AutoGen adapters.
+- **Pluggable Framework Adapters**: Native drivers for HTTP, Chat-Completions, Model Context Protocol (MCP `stdio`), LangChain/LangGraph, CrewAI, offline traces, and upcoming AutoGen support.
 - **Standardized Reporting**: Emits terminal tables, JSON dumps, Markdown (`--format markdown`), and **SARIF v2.1.0** for direct GitHub Code Scanning integration.
 - **Remediation Architecture**: Automatically generates reachability hardening policies mapped to open standards (such as Creduent Delegation Tokens / CDT).
 
@@ -176,6 +176,10 @@ oata audit --target ./examples/sample_trace.json --adapter trace --format sarif 
 
 # Audit a local Model Context Protocol (MCP) server over stdio transport
 oata audit --target "stdio://python my_mcp_server.py" --adapter mcp --profile full
+
+# Audit an in-process LangChain/LangGraph runnable or CrewAI crew with dynamic schema fuzzing
+oata audit --target "my_agent_module:graph" --adapter langchain --profile fuzz
+oata audit --target "my_crew_module:crew" --adapter crewai --profile fuzz
 ```
 
 ---
@@ -211,7 +215,7 @@ OATA follows the 4-phase milestone schedule approved under OWASP Incubation Appl
 | Phase | Timeline | Status | Core Focus | Key Deliverables |
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1** | **Months 1-3** | Complete | Foundation & Core Architecture | Core CLI (`oata`), safe target guard, base payloads, mock testbed agent, `v0.1.0a1` PyPI & GitHub release. |
-| **Phase 2** | **Months 4-6** | In Progress | Multi-Hop Adapters & Fuzzing | Live HTTP & MCP `stdio` adapters shipped; LangChain, CrewAI, and parameter fuzzing in progress. |
+| **Phase 2** | **Months 4-6** | In Progress | Multi-Hop Adapters & Fuzzing | HTTP, MCP `stdio`, LangChain/LangGraph, CrewAI adapters, and dynamic schema fuzzing (`OATA-VEC-07A`) implemented; MCP SSE/HTTP transport and v1.0-Beta regression benchmarks remaining. |
 | **Phase 3** | **Months 7-9** | Planned | Remediation & Ecosystem | Automated remediation mapping (Creduent CDT), OWASP DefectDojo integration, AutoGen adapter. |
 | **Phase 4** | **Months 10-12** | Planned | CI/CD & Lab Graduation | Official GitHub Action (`owasp/oata-action`), Docker distribution, enterprise case studies, OWASP Lab application. |
 

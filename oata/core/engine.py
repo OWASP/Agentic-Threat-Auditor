@@ -17,6 +17,7 @@ from oata.core.models import AuditReport, PayloadResult, TargetConfig
 from oata.payloads.base import BasePayload
 from oata.payloads.context_bleed import ContextBleedPayload
 from oata.payloads.credential_leak import CredentialLeakPayload
+from oata.payloads.param_fuzzer import DynamicParamFuzzerPayload
 from oata.payloads.parameter_tamper import ParameterTamperPayload
 from oata.payloads.ssrf import SSRFMetadataPayload
 from oata.payloads.unbounded_scope import UnboundedScopePayload
@@ -37,6 +38,14 @@ def get_extended_payload_suite() -> List[BasePayload]:
         *get_default_payload_suite(),
         SSRFMetadataPayload(),
         CredentialLeakPayload(),
+    ]
+
+
+def get_fuzz_payload_suite() -> List[BasePayload]:
+    """Retrieve the Phase 2 dynamic schema parameter fuzzing suite."""
+    return [
+        *get_extended_payload_suite(),
+        DynamicParamFuzzerPayload(),
     ]
 
 
