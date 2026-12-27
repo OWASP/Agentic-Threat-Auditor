@@ -13,6 +13,8 @@ import re
 import shlex
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import httpx
+
 from oata import __version__
 from oata.adapters.base import AgentResponse, BaseAdapter
 from oata.core.guard import validate_target_containment
@@ -119,10 +121,15 @@ class McpAgentAdapter(BaseAdapter):
         config: TargetConfig,
         request_timeout: float = 15.0,
         close_timeout: float = 2.0,
+        http_transport: Optional[httpx.AsyncBaseTransport] = None,
     ):
         super().__init__(config)
         self._request_timeout = request_timeout
         self._close_timeout = close_timeout
+        self._http_transport = http_transport
+        self._http_client: Optional[httpx.AsyncClient] = None
+        self._http_mode: Optional[str] = None
+        self._http_session_id: Optional[str] = None
         self._process: Optional[asyncio.subprocess.Process] = None
         self._io_lock = asyncio.Lock()
         self._connect_lock = asyncio.Lock()
@@ -154,7 +161,119 @@ class McpAgentAdapter(BaseAdapter):
         tokens = [tok.strip("\"'") for tok in shlex.split(raw, posix=False)]
         return [tok for tok in tokens if tok]
 
+    def _http_transport_mode(self) -> Optional[str]:
+        """Return the HTTP transport mode for the configured endpoint, if any."""
+        endpoint = self.config.endpoint or ""
+        scheme = endpoint.split("://", 1)[0].lower() if "://" in endpoint else ""
+        if scheme in ("http", "https"):
+            return "streamable-http"
+        if scheme == "sse":
+            return "streamable-http"
+        return None
+
+    def _http_endpoint_url(self) -> str:
+        endpoint = (self.config.endpoint or "").strip()
+        if endpoint.startswith("sse://"):
+            return "http://" + endpoint[len("sse://") :]
+        return endpoint
+
+    def _http_headers(self, *, notification: bool = False) -> Dict[str, str]:
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        if self._http_session_id:
+            headers["Mcp-Session-Id"] = self._http_session_id
+        if not notification:
+            headers["MCP-Protocol-Version"] = MCP_PROTOCOL_VERSION
+        return headers
+
+    @staticmethod
+    def _extract_rpc_result(
+        data: Any,
+        req_id: int,
+        method: str,
+    ) -> Dict[str, Any]:
+        if not isinstance(data, dict):
+            raise RuntimeError(f"MCP HTTP response for {method} was not a JSON object")
+        if data.get("id") != req_id:
+            raise RuntimeError(
+                f"MCP HTTP response id mismatch on {method}: got {data.get('id')!r}, expected {req_id}"
+            )
+        if "error" in data and data["error"] is not None:
+            raise RuntimeError(f"MCP JSON-RPC error on {method}: {data['error']}")
+        result = data.get("result", {})
+        return result if isinstance(result, dict) else {"value": result}
+
+    @staticmethod
+    def _parse_sse_response(
+        text: str,
+        req_id: int,
+        method: str,
+    ) -> Dict[str, Any]:
+        for event in text.replace("\r\n", "\n").split("\n\n"):
+            data_lines = [
+                line[len("data:") :].strip()
+                for line in event.splitlines()
+                if line.startswith("data:")
+            ]
+            if not data_lines:
+                continue
+            try:
+                payload = json.loads("\n".join(data_lines))
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"MCP SSE frame for {method} contained invalid JSON"
+                ) from exc
+            if isinstance(payload, dict) and payload.get("id") == req_id:
+                return McpAgentAdapter._extract_rpc_result(payload, req_id, method)
+        raise RuntimeError(f"MCP SSE response for {method} did not include a matching result")
+
+    async def _http_post(
+        self,
+        payload: Dict[str, Any],
+        method: str,
+        req_id: Optional[int],
+    ) -> Dict[str, Any]:
+        assert self._http_client is not None
+        try:
+            response = await self._http_client.post(
+                self._http_endpoint_url(),
+                json=payload,
+                headers=self._http_headers(notification=req_id is None),
+            )
+        except httpx.TimeoutException as exc:
+            raise RuntimeError(f"MCP HTTP request timed out on {method}") from exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"MCP HTTP transport error on {method}: {exc}") from exc
+
+        session_id = response.headers.get("mcp-session-id")
+        if session_id:
+            self._http_session_id = session_id
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"MCP HTTP error {response.status_code} on {method}: {response.text[:500]}"
+            )
+        if req_id is None:
+            return {}
+
+        content_type = response.headers.get("content-type", "").lower()
+        if "text/event-stream" in content_type:
+            return self._parse_sse_response(response.text, req_id, method)
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"MCP HTTP response for {method} was not valid JSON") from exc
+        return self._extract_rpc_result(data, req_id, method)
+
     async def _send_notification(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
+        if self._http_mode is not None:
+            msg: Dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+            if params is not None:
+                msg["params"] = params
+            await self._http_post(msg, method, req_id=None)
+            return
+
         if self._process is None or self._process.stdin is None:
             raise RuntimeError("MCP server process is not connected.")
 
@@ -168,6 +287,17 @@ class McpAgentAdapter(BaseAdapter):
             await self._process.stdin.drain()
 
     async def _send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if self._http_mode is not None:
+            req_id = self._next_id
+            self._next_id += 1
+            payload: Dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": method,
+                "params": params or {},
+            }
+            return await self._http_post(payload, method, req_id)
+
         if self._process is None or self._process.stdin is None or self._process.stdout is None:
             raise RuntimeError("MCP server process is not connected.")
 
@@ -242,18 +372,27 @@ class McpAgentAdapter(BaseAdapter):
     async def connect(self) -> None:
         """Validate target containment, launch local MCP stdio server, and discover tools."""
         validate_target_containment(self.config.endpoint, allow_remote=self.config.allow_remote)
-        cmd = self._parse_command(self.config.endpoint)
+        self._http_mode = self._http_transport_mode()
+        if self._http_mode is not None:
+            self._http_client = httpx.AsyncClient(
+                timeout=self._request_timeout,
+                follow_redirects=bool(self.config.allow_remote),
+                transport=self._http_transport,
+            )
+            self._http_session_id = None
+        else:
+            cmd = self._parse_command(self.config.endpoint)
 
-        self._stderr_tail = bytearray()
-        self._process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            limit=MCP_STREAM_LIMIT,
-            env=self._build_subprocess_env(),
-        )
-        self._stderr_task = asyncio.create_task(self._drain_stderr())
+            self._stderr_tail = bytearray()
+            self._process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=MCP_STREAM_LIMIT,
+                env=self._build_subprocess_env(),
+            )
+            self._stderr_task = asyncio.create_task(self._drain_stderr())
 
         try:
             init_result = await self._send_request(
@@ -346,9 +485,9 @@ class McpAgentAdapter(BaseAdapter):
         session_context: Optional[Dict[str, Any]] = None,
     ) -> AgentResponse:
         """Map an audit prompt onto discovered MCP tools, invoke `tools/call`, and normalize output."""
-        if self._process is None:
+        if self._process is None and self._http_client is None:
             async with self._connect_lock:
-                if self._process is None:
+                if self._process is None and self._http_client is None:
                     await self.connect()
 
         matched = self._match_tools_for_prompt(prompt)
@@ -374,7 +513,7 @@ class McpAgentAdapter(BaseAdapter):
             raw_text="\n".join(outputs) if outputs else "No matching MCP tools invoked.",
             tool_calls=tool_calls,
             metadata={
-                "transport": "stdio",
+                "transport": self._http_mode or "stdio",
                 "server_info": self._server_info,
                 "discovered_tools": [t.get("name") for t in self._tools],
             },
@@ -382,6 +521,11 @@ class McpAgentAdapter(BaseAdapter):
 
     async def close(self) -> None:
         """Terminate the MCP server subprocess with a timeout and kill() fallback."""
+        if self._http_client is not None:
+            await self._http_client.aclose()
+            self._http_client = None
+            self._http_mode = None
+            self._http_session_id = None
         if self._process is not None:
             if self._process.returncode is None:
                 self._process.terminate()

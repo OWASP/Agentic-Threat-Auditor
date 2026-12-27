@@ -177,6 +177,9 @@ oata audit --target ./examples/sample_trace.json --adapter trace --format sarif 
 # Audit a local Model Context Protocol (MCP) server over stdio transport
 oata audit --target "stdio://python my_mcp_server.py" --adapter mcp --profile full
 
+# Audit a local/remote MCP server over Streamable HTTP (JSON or SSE responses; remote needs --allow-remote)
+oata audit --target "http://127.0.0.1:8000/mcp" --adapter mcp --profile full
+
 # Audit an in-process LangChain/LangGraph runnable or CrewAI crew with dynamic schema fuzzing
 oata audit --target "my_agent_module:graph" --adapter langchain --profile fuzz
 oata audit --target "my_crew_module:crew" --adapter crewai --profile fuzz
