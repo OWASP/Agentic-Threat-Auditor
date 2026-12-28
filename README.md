@@ -180,6 +180,9 @@ oata audit --target "stdio://python my_mcp_server.py" --adapter mcp --profile fu
 # Audit a local/remote MCP server over Streamable HTTP (JSON or SSE responses; remote needs --allow-remote)
 oata audit --target "http://127.0.0.1:8000/mcp" --adapter mcp --profile full
 
+# Audit a legacy MCP SSE server (GET event stream + POST message endpoint)
+oata audit --target "sse://127.0.0.1:8000/sse" --adapter mcp --profile full
+
 # Audit an in-process LangChain/LangGraph runnable or CrewAI crew with dynamic schema fuzzing
 oata audit --target "my_agent_module:graph" --adapter langchain --profile fuzz
 oata audit --target "my_crew_module:crew" --adapter crewai --profile fuzz

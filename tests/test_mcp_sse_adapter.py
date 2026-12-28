@@ -118,7 +118,7 @@ def test_http_adapter_accepts_sse_encoded_responses() -> None:
 
     async def _run() -> None:
         adapter = McpAgentAdapter(
-            _target("sse://127.0.0.1:8000/mcp"),
+            _target("http://127.0.0.1:8000/mcp"),
             http_transport=httpx.MockTransport(handler),
         )
         await adapter.connect()

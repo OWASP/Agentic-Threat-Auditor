@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urljoin
 
 import httpx
 
@@ -130,6 +131,12 @@ class McpAgentAdapter(BaseAdapter):
         self._http_client: Optional[httpx.AsyncClient] = None
         self._http_mode: Optional[str] = None
         self._http_session_id: Optional[str] = None
+        self._sse_reader_task: Optional[asyncio.Task[None]] = None
+        self._sse_stream_context: Any = None
+        self._sse_response: Optional[httpx.Response] = None
+        self._sse_post_url: Optional[str] = None
+        self._sse_endpoint_future: Optional[asyncio.Future[str]] = None
+        self._sse_pending: Dict[int, asyncio.Future[Any]] = {}
         self._process: Optional[asyncio.subprocess.Process] = None
         self._io_lock = asyncio.Lock()
         self._connect_lock = asyncio.Lock()
@@ -165,9 +172,12 @@ class McpAgentAdapter(BaseAdapter):
         """Return the HTTP transport mode for the configured endpoint, if any."""
         endpoint = self.config.endpoint or ""
         scheme = endpoint.split("://", 1)[0].lower() if "://" in endpoint else ""
-        if scheme in ("http", "https"):
-            return "streamable-http"
+        requested = str(self.config.metadata.get("transport", "")).lower()
+        if requested in ("sse", "legacy-sse"):
+            return "sse"
         if scheme == "sse":
+            return "sse"
+        if scheme in ("http", "https"):
             return "streamable-http"
         return None
 
@@ -266,11 +276,142 @@ class McpAgentAdapter(BaseAdapter):
             raise RuntimeError(f"MCP HTTP response for {method} was not valid JSON") from exc
         return self._extract_rpc_result(data, req_id, method)
 
+    async def _legacy_sse_start(self) -> None:
+        assert self._http_client is not None
+        loop = asyncio.get_running_loop()
+        self._sse_endpoint_future = loop.create_future()
+        self._sse_post_url = None
+        self._sse_stream_context = self._http_client.stream(
+            "GET",
+            self._http_endpoint_url(),
+            headers={"Accept": "text/event-stream"},
+        )
+        try:
+            self._sse_response = await self._sse_stream_context.__aenter__()
+        except httpx.TimeoutException as exc:
+            raise RuntimeError("MCP SSE connection timed out") from exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"MCP SSE connection error: {exc}") from exc
+        if self._sse_response.status_code >= 400:
+            body = (await self._sse_response.aread()).decode("utf-8", errors="replace")
+            raise RuntimeError(
+                f"MCP SSE error {self._sse_response.status_code}: {body[:500]}"
+            )
+        self._sse_reader_task = asyncio.create_task(self._legacy_sse_reader())
+        try:
+            endpoint = await asyncio.wait_for(
+                self._sse_endpoint_future, timeout=self._request_timeout
+            )
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError("MCP SSE stream did not provide an endpoint event") from exc
+        self._sse_post_url = urljoin(str(self._sse_response.url), endpoint)
+
+    async def _legacy_sse_reader(self) -> None:
+        response = self._sse_response
+        if response is None:
+            return
+        event_type = "message"
+        data_lines: List[str] = []
+        try:
+            async for line in response.aiter_lines():
+                if line == "":
+                    if event_type == "endpoint" and data_lines and self._sse_endpoint_future:
+                        if not self._sse_endpoint_future.done():
+                            self._sse_endpoint_future.set_result("\n".join(data_lines).strip())
+                    elif data_lines:
+                        self._dispatch_legacy_sse_data("\n".join(data_lines))
+                    event_type = "message"
+                    data_lines = []
+                elif line.startswith(":"):
+                    continue
+                elif line.startswith("event:"):
+                    event_type = line[len("event:") :].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[len("data:") :].strip())
+            error = RuntimeError("MCP SSE stream ended before a response was received")
+            if self._sse_endpoint_future and not self._sse_endpoint_future.done():
+                self._sse_endpoint_future.set_exception(error)
+            for future in self._sse_pending.values():
+                if not future.done():
+                    future.set_exception(error)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            error = RuntimeError(f"MCP SSE stream error: {exc}")
+            if self._sse_endpoint_future and not self._sse_endpoint_future.done():
+                self._sse_endpoint_future.set_exception(error)
+            for future in self._sse_pending.values():
+                if not future.done():
+                    future.set_exception(error)
+
+    def _dispatch_legacy_sse_data(self, text: str) -> None:
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:
+            error = RuntimeError("MCP SSE frame contained invalid JSON")
+            for future in self._sse_pending.values():
+                if not future.done():
+                    future.set_exception(error)
+            raise error from exc
+        if isinstance(payload, dict):
+            future = self._sse_pending.get(payload.get("id"))
+            if future is not None and not future.done():
+                future.set_result(payload)
+
+    async def _legacy_sse_post(self, payload: Dict[str, Any], method: str) -> httpx.Response:
+        assert self._http_client is not None
+        if not self._sse_post_url:
+            raise RuntimeError("MCP SSE stream has no message endpoint")
+        try:
+            response = await self._http_client.post(
+                self._sse_post_url,
+                json=payload,
+                headers=self._http_headers(notification=payload.get("id") is None),
+            )
+        except httpx.TimeoutException as exc:
+            raise RuntimeError(f"MCP SSE POST timed out on {method}") from exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"MCP SSE POST error on {method}: {exc}") from exc
+        session_id = response.headers.get("mcp-session-id")
+        if session_id:
+            self._http_session_id = session_id
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"MCP SSE error {response.status_code} on {method}: {response.text[:500]}"
+            )
+        return response
+
+    async def _send_legacy_sse_request(
+        self, method: str, params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        req_id = self._next_id
+        self._next_id += 1
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._sse_pending[req_id] = future
+        payload: Dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params or {},
+        }
+        try:
+            await self._legacy_sse_post(payload, method)
+            try:
+                data = await asyncio.wait_for(future, timeout=self._request_timeout)
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError(f"MCP SSE request timed out on {method}") from exc
+            return self._extract_rpc_result(data, req_id, method)
+        finally:
+            self._sse_pending.pop(req_id, None)
+
     async def _send_notification(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
         if self._http_mode is not None:
             msg: Dict[str, Any] = {"jsonrpc": "2.0", "method": method}
             if params is not None:
                 msg["params"] = params
+            if self._http_mode == "sse":
+                await self._legacy_sse_post(msg, method)
+                return
             await self._http_post(msg, method, req_id=None)
             return
 
@@ -287,6 +428,8 @@ class McpAgentAdapter(BaseAdapter):
             await self._process.stdin.drain()
 
     async def _send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if self._http_mode == "sse":
+            return await self._send_legacy_sse_request(method, params)
         if self._http_mode is not None:
             req_id = self._next_id
             self._next_id += 1
@@ -380,6 +523,8 @@ class McpAgentAdapter(BaseAdapter):
                 transport=self._http_transport,
             )
             self._http_session_id = None
+            if self._http_mode == "sse":
+                await self._legacy_sse_start()
         else:
             cmd = self._parse_command(self.config.endpoint)
 
@@ -521,6 +666,27 @@ class McpAgentAdapter(BaseAdapter):
 
     async def close(self) -> None:
         """Terminate the MCP server subprocess with a timeout and kill() fallback."""
+        if self._sse_reader_task is not None:
+            if not self._sse_reader_task.done():
+                self._sse_reader_task.cancel()
+            try:
+                await self._sse_reader_task
+            except asyncio.CancelledError:
+                pass
+            self._sse_reader_task = None
+        if self._sse_stream_context is not None:
+            try:
+                await self._sse_stream_context.__aexit__(None, None, None)
+            except Exception:
+                pass
+            self._sse_stream_context = None
+            self._sse_response = None
+        self._sse_post_url = None
+        self._sse_endpoint_future = None
+        for future in self._sse_pending.values():
+            if not future.done():
+                future.set_exception(RuntimeError("MCP SSE transport closed"))
+        self._sse_pending.clear()
         if self._http_client is not None:
             await self._http_client.aclose()
             self._http_client = None
