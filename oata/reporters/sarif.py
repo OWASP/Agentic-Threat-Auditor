@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from oata import __version__
 from oata.core.models import AuditReport
 from oata.core.redaction import redact_url_userinfo
 
@@ -91,7 +92,7 @@ def export_sarif_report(report: AuditReport, output_path: Optional[str] = None) 
                 "tool": {
                     "driver": {
                         "name": "OWASP Agentic Threat Auditor (OATA)",
-                        "version": "0.1.0a1",
+                        "version": __version__,
                         "informationUri": "https://owasp.org/projects/agentic-threat-auditor",
                         "rules": list(rules_map.values()),
                     }

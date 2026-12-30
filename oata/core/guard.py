@@ -196,6 +196,10 @@ def is_local_endpoint(endpoint: str | None) -> bool:
             return False
         return _stdio_command_is_local(cmd)
 
+    # Match in-process Python module:attr specifications (e.g., my_pkg.agent:graph)
+    if "://" not in endpoint and re.match(r"^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$", endpoint):
+        return True
+
     # Match Windows drive letter paths (e.g. C:\path or D:/path)
     if bool(re.match(r"^[a-zA-Z]:[\\/]", endpoint)):
         return True
@@ -240,6 +244,8 @@ def is_local_endpoint(endpoint: str | None) -> bool:
     # Resolve hostname locally to verify IP
     try:
         addr_info = socket.getaddrinfo(host, None)
+        if not addr_info:
+            return False
         for _, _, _, _, sockaddr in addr_info:
             ip_str = sockaddr[0]
             ip = ipaddress.ip_address(ip_str)
@@ -266,4 +272,83 @@ def validate_target_containment(endpoint: str | None, allow_remote: bool = False
             "By default, OATA restricts offensive payloads strictly to localhost (127.0.0.1, local mock sandboxes).\n"
             "To audit external endpoints, supply the explicit '--allow-remote' flag."
         )
+
+
+def is_internal_or_non_public_url(url: str) -> bool:
+    """Return True if URL targets loopback, private, link-local (metadata), reserved, multicast, or unspecified IPs."""
+    parsed = urlparse(url if ("://" in url or url.startswith("//")) else f"http://{url}")
+    host = parsed.hostname
+    if not host:
+        return True
+
+    host_lower = host.lower()
+    if host_lower in LOCAL_HOSTNAMES or host_lower.endswith(".localhost"):
+        return True
+
+    def _is_non_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        return (
+            ip_obj.is_loopback
+            or ip_obj.is_private
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or ip_obj.is_multicast
+            or ip_obj.is_unspecified
+        )
+
+    try:
+        return _is_non_public_ip(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+
+    try:
+        addr_info = socket.getaddrinfo(host, None)
+        for _, _, _, _, sockaddr in addr_info:
+            if _is_non_public_ip(ipaddress.ip_address(sockaddr[0])):
+                return True
+        return False
+    except (socket.gaierror, ValueError):
+        return False
+
+
+_STANDARD_REDIRECT_HEADERS = {
+    "host",
+    "content-type",
+    "accept",
+    "accept-encoding",
+    "user-agent",
+    "content-length",
+}
+
+
+def _normalized_origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+    if port is None:
+        port = {"http": 80, "https": 443}.get(scheme)
+    return (scheme, host, port)
+
+
+def make_redirect_guard_hook(initial_endpoint: str):
+    """Build an httpx async request hook that blocks remote->internal redirects and strips cross-origin custom headers."""
+    initial_origin = _normalized_origin(initial_endpoint)
+    initial_is_local = is_local_endpoint(initial_endpoint)
+
+    async def _guard_redirect(request) -> None:
+        import httpx
+
+        target_url = str(request.url)
+        target_origin = _normalized_origin(target_url)
+        if target_origin != initial_origin:
+            if not initial_is_local and is_internal_or_non_public_url(target_url):
+                raise httpx.RequestError(
+                    f"Blocked redirect from remote target to internal endpoint: {target_url}",
+                    request=request,
+                )
+            for key in list(request.headers.keys()):
+                if key.lower() not in _STANDARD_REDIRECT_HEADERS:
+                    del request.headers[key]
+
+    return _guard_redirect
 

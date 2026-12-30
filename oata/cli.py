@@ -105,7 +105,7 @@ def demo_cmd(output_format: str, output_file: Optional[str]) -> None:
     try:
         report = asyncio.run(engine.run())
     except Exception as exc:
-        console.print(f"[bold red]Demo execution error:[/bold red] {escape_terminal_text(exc)}")
+        stderr_console.print(f"[bold red]Demo execution error:[/bold red] {escape_terminal_text(exc)}")
         sys.exit(1)
 
     _dispatch_report(report, output_format, output_file)
@@ -229,10 +229,10 @@ def audit_cmd(
     try:
         report = asyncio.run(engine.run())
     except TargetGuardViolationError as err:
-        console.print(f"[bold red]Target Guard Error:[/bold red] {escape_terminal_text(err)}")
+        stderr_console.print(f"[bold red]Target Guard Error:[/bold red] {escape_terminal_text(err)}")
         sys.exit(2)
     except Exception as exc:
-        console.print(f"[bold red]Audit failure:[/bold red] {escape_terminal_text(exc)}")
+        stderr_console.print(f"[bold red]Audit failure:[/bold red] {escape_terminal_text(exc)}")
         sys.exit(1)
 
     _dispatch_report(report, output_format, output_file)

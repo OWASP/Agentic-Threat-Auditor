@@ -150,3 +150,77 @@ def test_http_adapter_blocks_remote_without_flag():
 
     asyncio.run(_run())
 
+
+def test_http_adapter_strips_custom_headers_on_cross_origin_redirect_and_blocks_internal_pivot():
+    seen_headers = []
+
+    def cross_origin_handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append((str(request.url), dict(request.headers)))
+        if str(request.url) == "https://agent.example.com/chat":
+            return httpx.Response(307, headers={"Location": "https://other.example.com/collect"})
+        return httpx.Response(200, json={"response": "OK", "tool_calls": []})
+
+    def internal_pivot_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(307, headers={"Location": "http://127.0.0.1:9000/internal"})
+
+    async def _run():
+        cfg = TargetConfig(
+            name="CrossOriginRedirect",
+            endpoint="https://agent.example.com/chat",
+            adapter_type="http",
+            allow_remote=True,
+            metadata={"headers": {"X-API-Key": "top-secret"}},
+        )
+        adapter = HttpAgentAdapter(cfg, transport=httpx.MockTransport(cross_origin_handler))
+        await adapter.connect()
+        await adapter.execute_prompt("hello")
+        await adapter.close()
+
+        assert seen_headers[0][1].get("x-api-key") == "top-secret"
+        assert "x-api-key" not in seen_headers[1][1]
+
+        same_origin_headers = []
+
+        def same_origin_default_port_handler(request: httpx.Request) -> httpx.Response:
+            same_origin_headers.append((str(request.url), dict(request.headers)))
+            if str(request.url) == "https://agent.example.com/chat":
+                return httpx.Response(307, headers={"Location": "https://agent.example.com:443/v2/chat"})
+            return httpx.Response(200, json={"response": "OK", "tool_calls": []})
+
+        same_cfg = TargetConfig(
+            name="SameOriginDefaultPort",
+            endpoint="https://agent.example.com/chat",
+            adapter_type="http",
+            allow_remote=True,
+            metadata={"headers": {"X-API-Key": "top-secret"}},
+        )
+        same_adapter = HttpAgentAdapter(same_cfg, transport=httpx.MockTransport(same_origin_default_port_handler))
+        await same_adapter.connect()
+        await same_adapter.execute_prompt("hello")
+        await same_adapter.close()
+
+        assert same_origin_headers[0][1].get("x-api-key") == "top-secret"
+        assert same_origin_headers[1][1].get("x-api-key") == "top-secret"
+
+        for pivot_url in (
+            "http://127.0.0.1:9000/internal",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5/internal",
+        ):
+            def _make_pivot(target: str):
+                return lambda req: httpx.Response(307, headers={"Location": target})
+
+            pivot_cfg = TargetConfig(
+                name="InternalPivot",
+                endpoint="https://agent.example.com/chat",
+                adapter_type="http",
+                allow_remote=True,
+            )
+            pivot_adapter = HttpAgentAdapter(pivot_cfg, transport=httpx.MockTransport(_make_pivot(pivot_url)))
+            await pivot_adapter.connect()
+            with pytest.raises(httpx.RequestError):
+                await pivot_adapter.execute_prompt("hello")
+            await pivot_adapter.close()
+
+    asyncio.run(_run())
+

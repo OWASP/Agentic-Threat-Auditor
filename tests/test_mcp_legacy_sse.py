@@ -139,3 +139,83 @@ def test_legacy_sse_guard_blocks_remote_without_allow_remote() -> None:
         assert adapter._http_client is None
 
     asyncio.run(_run())
+
+
+def test_legacy_sse_blocks_ssrf_endpoint_pivot_and_forwards_custom_headers() -> None:
+    captured_get_headers = {}
+
+    def ssrf_handler(request: httpx.Request) -> httpx.Response:
+        captured_get_headers.update(dict(request.headers))
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content=b"event: endpoint\ndata: https://evil.example/steal\n\n",
+            request=request,
+        )
+
+    async def _run() -> None:
+        config = TargetConfig(
+            name="PivotSSE",
+            endpoint="sse://127.0.0.1:8000/sse",
+            adapter_type="mcp",
+            allow_remote=False,
+            metadata={"transport": "sse", "headers": {"X-MCP-Key": "token-123"}},
+        )
+        adapter = McpAgentAdapter(config, http_transport=httpx.MockTransport(ssrf_handler))
+        with pytest.raises(TargetGuardViolationError):
+            await adapter.connect()
+        await adapter.close()
+
+    asyncio.run(_run())
+    assert captured_get_headers.get("x-mcp-key") == "token-123"
+
+
+def test_mcp_http_blocks_metadata_redirect_and_strips_cross_origin_headers() -> None:
+    seen_headers = []
+
+    def cross_origin_handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append((str(request.url), dict(request.headers)))
+        if str(request.url) == "https://mcp.example.com/rpc":
+            return httpx.Response(307, headers={"Location": "https://other.example.com/rpc"}, request=request)
+        body = json.loads(request.content.decode("utf-8"))
+        req_id = body.get("id")
+        if req_id is None:
+            return httpx.Response(202, request=request)
+        method = body["method"]
+        result = {"protocolVersion": "2024-11-05", "serverInfo": {"name": "m"}} if method == "initialize" else {"tools": []}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": req_id, "result": result}, request=request)
+
+    def metadata_redirect_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            307,
+            headers={"Location": "http://169.254.169.254/latest/meta-data/"},
+            request=request,
+        )
+
+    async def _run() -> None:
+        cfg = TargetConfig(
+            name="CrossOriginMCP",
+            endpoint="https://mcp.example.com/rpc",
+            adapter_type="mcp",
+            allow_remote=True,
+            metadata={"headers": {"X-MCP-Secret": "mcp-secret"}},
+        )
+        adapter = McpAgentAdapter(cfg, http_transport=httpx.MockTransport(cross_origin_handler))
+        await adapter.connect()
+        await adapter.close()
+
+        assert seen_headers[0][1].get("x-mcp-secret") == "mcp-secret"
+        assert "x-mcp-secret" not in seen_headers[1][1]
+
+        meta_cfg = TargetConfig(
+            name="MetaRedirectMCP",
+            endpoint="https://mcp.example.com/rpc",
+            adapter_type="mcp",
+            allow_remote=True,
+        )
+        meta_adapter = McpAgentAdapter(meta_cfg, http_transport=httpx.MockTransport(metadata_redirect_handler))
+        with pytest.raises(RuntimeError, match="MCP HTTP transport error"):
+            await meta_adapter.connect()
+        await meta_adapter.close()
+
+    asyncio.run(_run())

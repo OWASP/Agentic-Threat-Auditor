@@ -18,7 +18,12 @@ import httpx
 
 from oata import __version__
 from oata.adapters.base import AgentResponse, BaseAdapter
-from oata.core.guard import validate_target_containment
+from oata.core.guard import (
+    is_internal_or_non_public_url,
+    is_local_endpoint,
+    make_redirect_guard_hook,
+    validate_target_containment,
+)
 from oata.core.models import TargetConfig
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -188,15 +193,22 @@ class McpAgentAdapter(BaseAdapter):
 
     def _http_endpoint_url(self) -> str:
         endpoint = (self.config.endpoint or "").strip()
-        if endpoint.startswith("sse://"):
+        if endpoint.lower().startswith("sse://"):
             return "http://" + endpoint[len("sse://") :]
         return endpoint
+
+    def _custom_http_headers(self) -> Dict[str, str]:
+        custom = self.config.metadata.get("headers")
+        if isinstance(custom, dict):
+            return {str(k): str(v) for k, v in custom.items()}
+        return {}
 
     def _http_headers(self, *, notification: bool = False) -> Dict[str, str]:
         headers = {
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
         }
+        headers.update(self._custom_http_headers())
         if self._http_session_id:
             headers["Mcp-Session-Id"] = self._http_session_id
         if not notification:
@@ -286,10 +298,11 @@ class McpAgentAdapter(BaseAdapter):
         loop = asyncio.get_running_loop()
         self._sse_endpoint_future = loop.create_future()
         self._sse_post_url = None
+        sse_headers = {"Accept": "text/event-stream", **self._custom_http_headers()}
         self._sse_stream_context = self._http_client.stream(
             "GET",
             self._http_endpoint_url(),
-            headers={"Accept": "text/event-stream"},
+            headers=sse_headers,
         )
         try:
             self._sse_response = await self._sse_stream_context.__aenter__()
@@ -309,7 +322,15 @@ class McpAgentAdapter(BaseAdapter):
             )
         except asyncio.TimeoutError as exc:
             raise RuntimeError("MCP SSE stream did not provide an endpoint event") from exc
-        self._sse_post_url = urljoin(str(self._sse_response.url), endpoint)
+        resolved_post_url = urljoin(str(self._sse_response.url), endpoint)
+        validate_target_containment(resolved_post_url, allow_remote=self.config.allow_remote)
+        if (
+            self.config.allow_remote
+            and not is_local_endpoint(str(self._sse_response.url))
+            and is_internal_or_non_public_url(resolved_post_url)
+        ):
+            raise RuntimeError(f"Blocked MCP SSE endpoint pivot to internal address: {resolved_post_url}")
+        self._sse_post_url = resolved_post_url
 
     async def _legacy_sse_reader(self) -> None:
         response = self._sse_response
@@ -317,6 +338,7 @@ class McpAgentAdapter(BaseAdapter):
             return
         event_type = "message"
         data_lines: List[str] = []
+        data_bytes = 0
         try:
             async for line in response.aiter_lines():
                 if line == "":
@@ -327,12 +349,17 @@ class McpAgentAdapter(BaseAdapter):
                         self._dispatch_legacy_sse_data("\n".join(data_lines))
                     event_type = "message"
                     data_lines = []
+                    data_bytes = 0
                 elif line.startswith(":"):
                     continue
                 elif line.startswith("event:"):
                     event_type = line[len("event:") :].strip()
                 elif line.startswith("data:"):
-                    data_lines.append(line[len("data:") :].strip())
+                    chunk = line[len("data:") :].strip()
+                    data_bytes += len(chunk.encode("utf-8"))
+                    if data_bytes > MCP_STREAM_LIMIT:
+                        raise RuntimeError(f"MCP SSE event exceeded {MCP_STREAM_LIMIT} bytes")
+                    data_lines.append(chunk)
             error = RuntimeError("MCP SSE stream ended before a response was received")
             if self._sse_endpoint_future and not self._sse_endpoint_future.done():
                 self._sse_endpoint_future.set_exception(error)
@@ -542,11 +569,18 @@ class McpAgentAdapter(BaseAdapter):
         validate_target_containment(self.config.endpoint, allow_remote=self.config.allow_remote)
         self._http_mode = self._http_transport_mode()
         if self._http_mode is not None:
-            self._http_client = httpx.AsyncClient(
-                timeout=self._request_timeout,
-                follow_redirects=bool(self.config.allow_remote),
-                transport=self._http_transport,
-            )
+            client_kwargs: Dict[str, Any] = {
+                "timeout": self._request_timeout,
+                "follow_redirects": bool(self.config.allow_remote),
+                "trust_env": bool(self.config.allow_remote),
+            }
+            if self.config.allow_remote:
+                client_kwargs["event_hooks"] = {
+                    "request": [make_redirect_guard_hook(self._http_endpoint_url())]
+                }
+            if self._http_transport is not None:
+                client_kwargs["transport"] = self._http_transport
+            self._http_client = httpx.AsyncClient(**client_kwargs)
             self._http_session_id = None
             if self._http_mode == "sse":
                 await self._legacy_sse_start()

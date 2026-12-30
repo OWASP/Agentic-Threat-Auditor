@@ -14,6 +14,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from oata import __version__
 from oata.core.models import AuditReport, Severity
 from oata.core.redaction import redact_url_userinfo
 
@@ -39,7 +40,7 @@ def render_console_report(report: AuditReport, console: Console | None = None) -
     # Header Panel
     con.print()
     banner = Text("OWASP AGENTIC THREAT AUDITOR (OATA)", style="bold cyan")
-    banner.append("  v0.1-Alpha\n", style="dim white")
+    banner.append(f"  v{__version__}\n", style="dim white")
     banner.append("Target: ", style="bold")
     target_text = (
         f"{sanitize_terminal_text(redact_url_userinfo(report.target_name))} "

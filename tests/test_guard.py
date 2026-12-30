@@ -42,8 +42,6 @@ def test_guard_blocks_protocol_relative_zero_ip_and_missing_host():
             validate_target_containment(bad_target, allow_remote=False)
 
 
-
-
 def test_stdio_commands_cannot_smuggle_a_remote_target():
     # The guard inspects each argument of a stdio command. Without that, an
     # operator who supplies `stdio://curl evil.example` audits a remote host
@@ -94,3 +92,12 @@ def test_a_url_is_not_treated_as_a_module_name():
     # a module name and must still be inspected.
     assert is_local_endpoint("stdio://python -m http://evil.example") is False
     assert is_local_endpoint("STDIO://python server.py") is True
+
+
+def test_guard_handles_case_insensitive_stdio_module_attr_and_empty_dns(monkeypatch):
+    assert is_local_endpoint("STDIO://python server.py") is True
+    assert is_local_endpoint("my_pkg.agent:graph") is True
+    assert is_local_endpoint("STDIO://python -m http://evil.example") is False
+
+    monkeypatch.setattr("oata.core.guard.socket.getaddrinfo", lambda host, port: [])
+    assert is_local_endpoint("unresolvable.invalid") is False
