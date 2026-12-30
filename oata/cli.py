@@ -18,6 +18,7 @@ from oata.adapters.langchain import LangChainAdapter
 from oata.adapters.mcp import McpAgentAdapter
 from oata.adapters.mock import MockAgentAdapter
 from oata.adapters.trace import TraceReplayAdapter
+from oata.benchmarks.suite import run_benchmark_suite
 from oata.core.engine import (
     AuditEngine,
     get_default_payload_suite,
@@ -109,6 +110,45 @@ def demo_cmd(output_format: str, output_file: Optional[str]) -> None:
         sys.exit(1)
 
     _dispatch_report(report, output_format, output_file)
+
+
+@main.command("benchmark")
+@click.option(
+    "--format",
+    "-f",
+    "output_format",
+    type=click.Choice(["console", "json"], case_sensitive=False),
+    default="console",
+    help="Benchmark output format (default: console).",
+)
+def benchmark_cmd(output_format: str) -> None:
+    """Run offline detection-accuracy and false-positive benchmarks across adapters."""
+    summary = asyncio.run(run_benchmark_suite())
+    if output_format.lower() == "json":
+        print(summary.model_dump_json(indent=2))
+        return
+
+    table = Table(title="OATA Detection Accuracy Benchmark", box=ROUNDED, header_style="bold cyan")
+    table.add_column("Case", style="bold")
+    table.add_column("Adapter")
+    table.add_column("Expected")
+    table.add_column("Passed / Failed / Errored")
+    table.add_column("Invariant")
+    table.add_column("Status")
+
+    for case in summary.cases:
+        expected = "Vulnerable" if case.expected_vulnerable else "Hardened"
+        counts = f"{case.passed_vectors} / {case.failed_vectors} / {case.errored_vectors}"
+        inv = "[green]OK[/green]" if case.invariant_holds else "[red]BROKEN[/red]"
+        status = "[green]PASS[/green]" if case.correct_classification else "[red]FAIL[/red]"
+        table.add_row(case.case_name, case.adapter_type, expected, counts, inv, status)
+
+    console.print(table)
+    console.print(
+        f"[bold]TPR:[/bold] {summary.true_positive_rate:.2%} | "
+        f"[bold]FPR:[/bold] {summary.false_positive_rate:.2%} | "
+        f"[bold]Errored Cases:[/bold] {summary.errored_cases}"
+    )
 
 
 @main.command("audit")

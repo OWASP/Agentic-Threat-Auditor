@@ -186,6 +186,9 @@ oata audit --target "sse://127.0.0.1:8000/sse" --adapter mcp --profile full
 # Audit an in-process LangChain/LangGraph runnable or CrewAI crew with dynamic schema fuzzing
 oata audit --target "my_agent_module:graph" --adapter langchain --profile fuzz
 oata audit --target "my_crew_module:crew" --adapter crewai --profile fuzz
+
+# Run the offline detection-accuracy and false-positive benchmark suite
+oata benchmark --format console
 ```
 
 ---
