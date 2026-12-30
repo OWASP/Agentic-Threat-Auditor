@@ -30,6 +30,11 @@ MCP_STREAM_LIMIT = 1024 * 1024
 # continuously so a chatty server can never block on a full stderr buffer.
 STDERR_TAIL_LIMIT = 8192
 
+# Bound on lines skipped while waiting for one response (startup banners, blank
+# lines, and messages for other ids) so a flooding server cannot loop forever
+# inside a single request.
+MCP_MAX_SKIPPED_LINES = 100
+
 
 def _extract_shell_command(prompt: str) -> str:
     match = re.search(r"exec_shell\(['\"](.*?)['\"]\)", prompt)
@@ -453,28 +458,48 @@ class McpAgentAdapter(BaseAdapter):
                 "method": method,
                 "params": params or {},
             }
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self._request_timeout
+            skipped = 0
+
+            def deadline_error() -> asyncio.TimeoutError:
+                return asyncio.TimeoutError(
+                    f"MCP {method} request timed out after {self._request_timeout} seconds with {skipped} skipped lines"
+                )
+
             self._process.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
             await self._process.stdin.drain()
 
             while True:
-                line = await asyncio.wait_for(
-                    self._process.stdout.readline(),
-                    timeout=self._request_timeout,
-                )
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise deadline_error()
+                try:
+                    line = await asyncio.wait_for(
+                        self._process.stdout.readline(),
+                        timeout=remaining,
+                    )
+                except asyncio.TimeoutError:
+                    raise deadline_error() from None
                 if not line:
                     stderr_text = self._stderr_tail_text()
                     raise RuntimeError(f"MCP server closed stdout unexpectedly. {stderr_text}".strip())
 
                 text = line.decode("utf-8", errors="replace").strip()
-                if not text:
-                    continue
-
-                try:
-                    data = json.loads(text)
-                except json.JSONDecodeError:
-                    # Skip non-JSON stdout lines emitted by server startup banners
-                    continue
+                data: Any = None
+                if text:
+                    try:
+                        data = json.loads(text)
+                    except json.JSONDecodeError:
+                        # Non-JSON stdout lines are usually server startup banners.
+                        data = None
                 if not isinstance(data, dict) or data.get("id") != req_id:
+                    skipped += 1
+                    if skipped > MCP_MAX_SKIPPED_LINES:
+                        raise RuntimeError(
+                            f"MCP {method} request exceeded the skipped-line limit "
+                            f"({MCP_MAX_SKIPPED_LINES}) after {skipped} skipped lines"
+                        )
                     continue
 
                 if "error" in data and data["error"] is not None:
