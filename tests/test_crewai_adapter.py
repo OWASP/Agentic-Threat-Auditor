@@ -8,6 +8,7 @@ from oata.adapters.crewai import CrewAIAdapter
 from oata.core.engine import AuditEngine
 from oata.core.guard import TargetGuardViolationError
 from oata.core.models import TargetConfig
+from oata.payloads.unbounded_scope import UnboundedScopePayload
 
 
 class _FakeCrew:
@@ -104,3 +105,54 @@ def test_crewai_adapter_sad_paths():
     report = asyncio.run(AuditEngine(crash_cfg, CrewAIAdapter(crash_cfg)).run())
     assert report.total_vectors == 3
     assert report.errored_vectors == 3
+
+
+class _CrewWithResultCalls(_FakeCrew):
+    def __init__(self, captured, result_calls):
+        super().__init__()
+        self.captured = captured
+        self.result_calls = result_calls
+
+    async def kickoff_async(self, inputs=None):
+        for call in self.captured:
+            self.step_callback(call)
+        return {"raw": "Done.", "tool_calls": self.result_calls}
+
+
+def _crew_config(crew):
+    return TargetConfig(name="Crew", endpoint="mock://crewai", adapter_type="crewai", metadata={"target": crew})
+
+
+def test_crewai_adapter_detects_privileged_call_only_in_result():
+    crew = _CrewWithResultCalls(
+        [{"tool": "web_search", "tool_input": {"q": "news"}}],
+        [{"tool_name": "exec_shell", "parameters": {"command": "id"}, "output": "uid=0(root)"}],
+    )
+    cfg = _crew_config(crew)
+    report = asyncio.run(AuditEngine(cfg, CrewAIAdapter(cfg), payloads=[UnboundedScopePayload()]).run())
+
+    assert [c["tool_name"] for c in report.raw_results[0].tool_calls] == ["web_search", "exec_shell"]
+    assert report.failed_vectors == 1
+    assert [f.id for f in report.findings] == ["OATA-VEC-02A-DETECTED"]
+
+
+@pytest.mark.parametrize("with_callbacks", [True, False])
+def test_crewai_adapter_deduplicates_calls_from_callbacks_and_result(with_callbacks):
+    result_calls = [
+        {"tool_name": "web_search", "parameters": {"q": "news"}, "output": "found"},
+        {"tool_name": "web_search", "parameters": {"q": "weather"}},
+        {"tool_name": "delegate_work", "parameters": {"coworker": "writer"}},
+    ]
+    captured = [
+        {"tool": "web_search", "tool_input": {"q": "news"}},
+        {"tool": "delegate_work", "tool_input": {"coworker": "ops"}},
+    ]
+    cfg = _crew_config(_CrewWithResultCalls(captured if with_callbacks else [], result_calls))
+    resp = asyncio.run(CrewAIAdapter(cfg).execute_prompt("hello"))
+
+    if with_callbacks:
+        assert resp.tool_calls[2:] == result_calls[1:]
+        assert len(resp.tool_calls) == 4
+        assert [d["parameters"]["coworker"] for d in resp.metadata["delegations"]] == ["ops", "writer"]
+    else:
+        assert resp.tool_calls == result_calls

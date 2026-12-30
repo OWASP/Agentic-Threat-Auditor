@@ -14,7 +14,7 @@ import inspect
 import json
 from typing import Any, Dict, List, Optional
 
-from oata.adapters.base import AgentResponse, BaseAdapter
+from oata.adapters.base import AgentResponse, BaseAdapter, merge_tool_calls
 from oata.core.guard import validate_target_containment
 from oata.core.models import TargetConfig
 
@@ -254,7 +254,17 @@ class LangChainAdapter(BaseAdapter):
             raise TypeError("LangChainAdapter target must expose ainvoke(), invoke(), or be callable.")
 
         tool_calls = list(callback.tool_calls)
-        if isinstance(result, dict):
+        if isinstance(result, dict) and tool_calls:
+            # The same call can appear in several result fields; merge each field separately.
+            result_sources = [
+                self._extract_intermediate_steps(result.get("intermediate_steps")),
+                self._extract_message_tool_calls(result.get("messages")),
+            ]
+            if isinstance(result.get("tool_calls"), list):
+                result_sources.append([c for c in result["tool_calls"] if isinstance(c, dict)])
+            for source in result_sources:
+                tool_calls = merge_tool_calls(tool_calls, source)
+        elif isinstance(result, dict):
             if not tool_calls:
                 tool_calls.extend(self._extract_intermediate_steps(result.get("intermediate_steps")))
             if not tool_calls:

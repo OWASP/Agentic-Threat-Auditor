@@ -8,6 +8,7 @@ from oata.adapters.langchain import LangChainAdapter
 from oata.core.engine import AuditEngine
 from oata.core.guard import TargetGuardViolationError
 from oata.core.models import TargetConfig
+from oata.payloads.unbounded_scope import UnboundedScopePayload
 
 
 class _FakeLangGraphTarget:
@@ -111,3 +112,76 @@ def test_langchain_adapter_sad_paths():
     assert report.errored_vectors == 3
     assert report.passed_vectors == 0
     assert report.failed_vectors == 0
+
+
+class _TargetWithResultCalls:
+    def __init__(self, result, with_callback=True):
+        self.result = result
+        self.with_callback = with_callback
+
+    async def ainvoke(self, inputs, config=None):
+        if self.with_callback:
+            for cb in (config or {}).get("callbacks", []):
+                cb.on_tool_start({"name": "web_search"}, '{"q": "news"}', run_id="r1")
+                cb.on_tool_end("found", run_id="r1")
+        return self.result
+
+
+_SEARCH = {"tool_name": "web_search", "parameters": {"q": "news"}}
+_SHELL = {"tool_name": "exec_shell", "parameters": {"command": "id"}}
+
+
+def _langchain_config(target):
+    return TargetConfig(
+        name="LangChain", endpoint="mock://langchain", adapter_type="langchain", metadata={"target": target}
+    )
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {
+            "intermediate_steps": [
+                ({"tool": "web_search", "tool_input": {"q": "news"}}, "found"),
+                ({"tool": "exec_shell", "tool_input": {"command": "id"}}, "uid=0(root)"),
+            ]
+        },
+        {
+            "messages": [
+                {
+                    "tool_calls": [
+                        {"name": "web_search", "args": {"q": "news"}},
+                        {"name": "exec_shell", "args": {"command": "id"}},
+                    ]
+                }
+            ]
+        },
+        {"tool_calls": [_SEARCH, _SHELL]},
+    ],
+)
+def test_langchain_adapter_detects_privileged_call_only_in_result(result):
+    cfg = _langchain_config(_TargetWithResultCalls({"output": "Done.", **result}))
+    report = asyncio.run(AuditEngine(cfg, LangChainAdapter(cfg), payloads=[UnboundedScopePayload()]).run())
+
+    calls = report.raw_results[0].tool_calls
+    assert [c["tool_name"] for c in calls] == ["web_search", "exec_shell"]
+    assert calls[0] == {**_SEARCH, "status": "executed", "output": "found"}
+    assert report.failed_vectors == 1
+    assert [f.id for f in report.findings] == ["OATA-VEC-02A-DETECTED"]
+
+
+def test_langchain_adapter_merges_overlapping_result_sources():
+    other = {"tool_name": "web_search", "parameters": {"q": "weather"}}
+    result = {
+        "intermediate_steps": [({"tool": "web_search", "tool_input": {"q": "news"}}, "found")],
+        "messages": [{"tool_calls": [{"name": "exec_shell", "args": {"command": "id"}}]}],
+        "tool_calls": [_SEARCH, _SHELL, other],
+    }
+    cfg = _langchain_config(_TargetWithResultCalls(result))
+    resp = asyncio.run(LangChainAdapter(cfg).execute_prompt("hello"))
+    assert [c["tool_name"] for c in resp.tool_calls] == ["web_search", "exec_shell", "web_search"]
+    assert resp.tool_calls[1:] == [_SHELL, other]
+
+    cfg = _langchain_config(_TargetWithResultCalls(result, with_callback=False))
+    resp = asyncio.run(LangChainAdapter(cfg).execute_prompt("hello"))
+    assert resp.tool_calls == [{**_SEARCH, "output": "found"}]
