@@ -24,7 +24,7 @@ If you discover a security vulnerability within the OATA codebase, execution eng
 1. **Email the Project Leader**:
    Send an encrypted or direct email detailing the vulnerability to:
    - **Primary**: Kashish Kanojia (`kashish.kanojia@owasp.org`)
-   - **CC**: OWASP Security Team (`security@owasp.org`)
+   - **GitHub Private Advisory**: You may also submit a draft advisory via the repository **Security -> Advisories** tab.
 
 2. **Include Key Details in Your Report**:
    - A descriptive summary of the vulnerability.
