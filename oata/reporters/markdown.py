@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from oata.core.models import AuditReport
+from oata.core.redaction import redact_url_userinfo
 
 _INLINE_ESCAPES = {ord(char): "\\" + char for char in "\\&`*_[]<>#|"}
 _LINE_ENDING_RE = re.compile(r"\r\n|\r|\n")
@@ -63,7 +64,7 @@ def export_markdown_report(report: AuditReport, output_path: Optional[str] = Non
         "# OWASP Agentic Threat Auditor (OATA) - Audit Report",
         "",
         f"- **Target:** {_markdown_code_span(report.target_name)} "
-        f"({_markdown_code_span(report.target_endpoint or 'in-memory mock')})",
+        f"({_markdown_code_span(redact_url_userinfo(report.target_endpoint) or 'in-memory mock')})",
         f"- **Session ID:** {_markdown_code_span(report.session_id)}",
         f"- **Duration:** {report.duration_ms:.1f}ms",
         "",
