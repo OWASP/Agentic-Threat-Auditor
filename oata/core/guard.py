@@ -14,6 +14,8 @@ import socket
 from pathlib import Path
 from urllib.parse import urlparse
 
+from oata.core.redaction import redact_url_userinfo
+
 
 class TargetGuardViolationError(PermissionError):
     """Raised when an audit targets an unauthorized external network endpoint."""
@@ -115,7 +117,7 @@ def validate_target_containment(endpoint: str | None, allow_remote: bool = False
 
     if not is_local_endpoint(endpoint):
         raise TargetGuardViolationError(
-            f"Execution Blocked by Safe Local Target Guard: Target '{endpoint}' is non-local.\n"
+            f"Execution Blocked by Safe Local Target Guard: Target '{redact_url_userinfo(endpoint)}' is non-local.\n"
             "By default, OATA restricts offensive payloads strictly to localhost (127.0.0.1, local mock sandboxes).\n"
             "To audit external endpoints, supply the explicit '--allow-remote' flag."
         )

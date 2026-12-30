@@ -42,7 +42,7 @@ def render_console_report(report: AuditReport, console: Console | None = None) -
     banner.append("  v0.1-Alpha\n", style="dim white")
     banner.append("Target: ", style="bold")
     target_text = (
-        f"{sanitize_terminal_text(report.target_name)} "
+        f"{sanitize_terminal_text(redact_url_userinfo(report.target_name))} "
         f"({sanitize_terminal_text(redact_url_userinfo(report.target_endpoint) or 'in-memory mock')})  "
     )
     banner.append(target_text, style="yellow")

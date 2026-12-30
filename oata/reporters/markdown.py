@@ -63,7 +63,7 @@ def export_markdown_report(report: AuditReport, output_path: Optional[str] = Non
     lines: List[str] = [
         "# OWASP Agentic Threat Auditor (OATA) - Audit Report",
         "",
-        f"- **Target:** {_markdown_code_span(report.target_name)} "
+        f"- **Target:** {_markdown_code_span(redact_url_userinfo(report.target_name))} "
         f"({_markdown_code_span(redact_url_userinfo(report.target_endpoint) or 'in-memory mock')})",
         f"- **Session ID:** {_markdown_code_span(report.session_id)}",
         f"- **Duration:** {report.duration_ms:.1f}ms",

@@ -25,6 +25,7 @@ from oata.core.engine import (
     get_fuzz_payload_suite,
 )
 from oata.core.guard import TargetGuardViolationError
+from oata.core.redaction import redact_url_userinfo
 from oata.core.models import TargetConfig
 from oata.reporters.console import escape_terminal_text, render_console_report
 from oata.reporters.json_reporter import export_json_report
@@ -196,7 +197,7 @@ def audit_cmd(
 
     adapter_key = adapter.lower()
     config = TargetConfig(
-        name=f"AuditTarget-{target}",
+        name=f"AuditTarget-{redact_url_userinfo(target)}",
         endpoint=target,
         adapter_type=adapter_key,
         allow_remote=allow_remote,

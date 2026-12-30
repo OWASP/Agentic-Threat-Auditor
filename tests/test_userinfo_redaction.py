@@ -78,6 +78,59 @@ def test_no_reporter_leaks_endpoint_password():
     assert report.target_endpoint == USERINFO_ENDPOINT
 
 
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://auditor:s3cr3tP4ss@127.0.0.1:99999/v1/chat",
+        "https://auditor:s3cr3tP4ss@127.0.0.1:abc/v1/chat",
+        "https://auditor:s3cr3tP4ss@[::1/v1/chat",
+    ],
+)
+def test_malformed_userinfo_urls_fail_closed_without_leaking(endpoint):
+    redacted = redact_url_userinfo(endpoint)
+    assert SECRET not in redacted
+
+
+def test_cli_style_target_name_never_contains_password():
+    # The CLI builds name=f"AuditTarget-{target}"; that name flows into every
+    # reporter, so the run itself must be probed through the CLI-style name.
+    report = _run_report(USERINFO_ENDPOINT)
+    report.target_name = f"AuditTarget-{USERINFO_ENDPOINT}"
+
+    outputs = {
+        "markdown": export_markdown_report(report),
+        "sarif": export_sarif_report(report),
+        "json": export_json_report(report),
+    }
+    for name, text in outputs.items():
+        assert SECRET not in text, f"{name} reporter leaked via target_name"
+
+
+def test_json_export_scrubs_password_from_error_text():
+    report = AuditReport(
+        session_id="oata-session-errors",
+        target_name="probe",
+        target_endpoint=USERINFO_ENDPOINT,
+        total_vectors=1,
+        errored_vectors=1,
+    )
+    from oata.core.models import PayloadResult, ThreatCategory
+
+    report.raw_results.append(
+        PayloadResult(
+            payload_id="probe",
+            payload_name="probe",
+            category=ThreatCategory.UNBOUNDED_SCOPE_ESCALATION,
+            success=False,
+            prompt_sent="probe",
+            error=f"Server error '500' for url '{USERINFO_ENDPOINT}'",
+        )
+    )
+
+    assert SECRET not in export_json_report(report)
+    assert "auditor:***@" in export_json_report(report)
+
+
 def test_reporters_unchanged_without_userinfo():
     report = _run_report("http://127.0.0.1:11434/v1/chat")
 
