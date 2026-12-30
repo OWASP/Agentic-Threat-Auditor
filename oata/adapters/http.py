@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import httpx
 
 from oata.adapters.base import AgentResponse, BaseAdapter
-from oata.core.guard import make_redirect_guard_hook, validate_target_containment
+from oata.core.guard import MAX_REDIRECTS, make_redirect_guard_hook, validate_target_containment
 from oata.core.models import TargetConfig
 
 
@@ -46,6 +46,7 @@ class HttpAgentAdapter(BaseAdapter):
             "headers": headers,
             "timeout": self._timeout,
             "follow_redirects": bool(self.config.allow_remote),
+            "max_redirects": MAX_REDIRECTS,
             "trust_env": bool(self.config.allow_remote),
         }
         if self.config.allow_remote:

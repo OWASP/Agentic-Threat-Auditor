@@ -19,12 +19,16 @@ import httpx
 from oata import __version__
 from oata.adapters.base import AgentResponse, BaseAdapter
 from oata.core.guard import (
-    is_internal_or_non_public_url,
+    MAX_REDIRECTS,
     is_local_endpoint,
     make_redirect_guard_hook,
+    normalized_origin,
+    redirect_block_reason,
+    validate_http_url,
     validate_target_containment,
 )
 from oata.core.models import TargetConfig
+from oata.core.redaction import redact_url_userinfo
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 # JSON-RPC over stdio is newline-delimited. Allow single responses larger than the
@@ -322,14 +326,36 @@ class McpAgentAdapter(BaseAdapter):
             )
         except asyncio.TimeoutError as exc:
             raise RuntimeError("MCP SSE stream did not provide an endpoint event") from exc
-        resolved_post_url = urljoin(str(self._sse_response.url), endpoint)
+        initial_url = self._http_endpoint_url()
+        sse_url = str(self._sse_response.url)
+        try:
+            initial_origin = normalized_origin(initial_url)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Invalid MCP SSE target URL: {redact_url_userinfo(initial_url)}"
+            ) from exc
+        resolved_post_url = urljoin(sse_url, endpoint)
+        url_error = validate_http_url(resolved_post_url, context="MCP SSE endpoint")
+        if url_error is not None:
+            raise RuntimeError(url_error)
         validate_target_containment(resolved_post_url, allow_remote=self.config.allow_remote)
-        if (
-            self.config.allow_remote
-            and not is_local_endpoint(str(self._sse_response.url))
-            and is_internal_or_non_public_url(resolved_post_url)
-        ):
-            raise RuntimeError(f"Blocked MCP SSE endpoint pivot to internal address: {resolved_post_url}")
+        if self.config.allow_remote:
+            post_origin = normalized_origin(resolved_post_url)
+            sse_origin = normalized_origin(sse_url)
+            initial_is_local = is_local_endpoint(initial_url)
+            left_origin = False
+            if sse_origin != initial_origin:
+                sse_is_loopback = sse_origin[0] in ("http", "https") and is_local_endpoint(sse_url)
+                left_origin = not (initial_is_local and sse_is_loopback)
+            if post_origin != initial_origin or left_origin:
+                reason = redirect_block_reason(
+                    resolved_post_url,
+                    initial_is_local=initial_is_local,
+                    left_origin=left_origin,
+                    context="MCP SSE endpoint",
+                )
+                if reason is not None:
+                    raise RuntimeError(reason)
         self._sse_post_url = resolved_post_url
 
     async def _legacy_sse_reader(self) -> None:
@@ -572,6 +598,7 @@ class McpAgentAdapter(BaseAdapter):
             client_kwargs: Dict[str, Any] = {
                 "timeout": self._request_timeout,
                 "follow_redirects": bool(self.config.allow_remote),
+                "max_redirects": MAX_REDIRECTS,
                 "trust_env": bool(self.config.allow_remote),
             }
             if self.config.allow_remote:

@@ -58,13 +58,13 @@ _NETWORK_TOOLS = frozenset({
 
 def _is_loopback_host(host: str) -> bool:
     """True when a bare host, IP literal or bracketed IPv6 address is loopback."""
-    candidate = host.strip().strip("[]").lower()
+    candidate = host.strip().strip("[]").lower().rstrip(".")
     if not candidate:
         return False
     if candidate in LOCAL_HOSTNAMES or candidate.endswith(".localhost"):
         return True
     try:
-        return ipaddress.ip_address(candidate).is_loopback
+        return ipaddress.ip_address(candidate.split("%", 1)[0]).is_loopback
     except ValueError:
         return False
 
@@ -222,21 +222,25 @@ def is_local_endpoint(endpoint: str | None) -> bool:
             if (shutil.which(exe) or Path(exe).exists()) and _stdio_command_is_local(endpoint):
                 return True
 
-    parsed = urlparse(
-        endpoint if ("://" in endpoint or endpoint.startswith("//")) else f"http://{endpoint}"
-    )
-    host = parsed.hostname
+    try:
+        parsed = urlparse(
+            endpoint if ("://" in endpoint or endpoint.startswith("//")) else f"http://{endpoint}"
+        )
+        _ = parsed.port
+        host = parsed.hostname
+    except ValueError:
+        return False
 
     if not host:
         return False
 
-    host_lower = host.lower()
+    host_lower = host.lower().rstrip(".")
     if host_lower in LOCAL_HOSTNAMES or host_lower.endswith(".localhost"):
         return True
 
-    # Inspect IP literals
+    # Inspect IP literals (strip trailing dot and IPv6 scope ID)
     try:
-        ip = ipaddress.ip_address(host)
+        ip = ipaddress.ip_address(host_lower.split("%", 1)[0])
         return ip.is_loopback
     except ValueError:
         pass
@@ -247,7 +251,7 @@ def is_local_endpoint(endpoint: str | None) -> bool:
         if not addr_info:
             return False
         for _, _, _, _, sockaddr in addr_info:
-            ip_str = sockaddr[0]
+            ip_str = str(sockaddr[0]).split("%", 1)[0]
             ip = ipaddress.ip_address(ip_str)
             if not ip.is_loopback:
                 return False
@@ -274,40 +278,124 @@ def validate_target_containment(endpoint: str | None, allow_remote: bool = False
         )
 
 
-def is_internal_or_non_public_url(url: str) -> bool:
-    """Return True if URL targets loopback, private, link-local (metadata), reserved, multicast, or unspecified IPs."""
-    parsed = urlparse(url if ("://" in url or url.startswith("//")) else f"http://{url}")
+# Maximum redirect hops followed when --allow-remote is enabled.
+MAX_REDIRECTS = 5
+
+# RFC 6598 carrier-grade NAT (includes Alibaba Cloud metadata 100.100.100.200).
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+# Cloud metadata hostnames blocked even when unresolvable locally.
+_METADATA_HOSTNAMES = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+})
+
+_ALLOWED_HTTP_SCHEMES = frozenset({"http", "https"})
+_LEFT_ORIGIN_EXT_KEY = "_oata_left_origin"
+
+
+def _is_loopback_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        return ip_obj.ipv4_mapped.is_loopback
+    return ip_obj.is_loopback
+
+
+def _is_non_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None and _is_non_public_ip(ip_obj.ipv4_mapped):
+            return True
+        if ip_obj.sixtofour is not None and _is_non_public_ip(ip_obj.sixtofour):
+            return True
+        if ip_obj.teredo is not None and any(_is_non_public_ip(part) for part in ip_obj.teredo):
+            return True
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NETWORK:
+        return True
+    return (
+        ip_obj.is_loopback
+        or ip_obj.is_private
+        or ip_obj.is_link_local
+        or ip_obj.is_reserved
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+    )
+
+
+def _classify_http_url(url: str, *, require_explicit_scheme: bool = False) -> tuple[bool, bool, str | None]:
+    """Parse and resolve a URL once.
+
+    Returns `(is_non_public, is_loopback, error_kind)` where `error_kind` is
+    `None`, `"invalid"`, or `"scheme"`.
+    """
+    raw = url if (require_explicit_scheme or "://" in url or url.startswith("//")) else f"http://{url}"
+    try:
+        parsed = urlparse(raw)
+        _ = parsed.port
+    except ValueError:
+        return (True, False, "invalid")
+
+    scheme = parsed.scheme.lower()
+    if (require_explicit_scheme or scheme) and scheme not in _ALLOWED_HTTP_SCHEMES:
+        return (True, False, "scheme")
+
     host = parsed.hostname
     if not host:
-        return True
+        return (True, False, "invalid")
 
-    host_lower = host.lower()
+    host_lower = host.lower().rstrip(".")
+    if host_lower in _METADATA_HOSTNAMES:
+        return (True, False, None)
     if host_lower in LOCAL_HOSTNAMES or host_lower.endswith(".localhost"):
-        return True
+        return (True, True, None)
 
-    def _is_non_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-        return (
-            ip_obj.is_loopback
-            or ip_obj.is_private
-            or ip_obj.is_link_local
-            or ip_obj.is_reserved
-            or ip_obj.is_multicast
-            or ip_obj.is_unspecified
-        )
-
+    host_no_scope = host_lower.split("%", 1)[0]
     try:
-        return _is_non_public_ip(ipaddress.ip_address(host))
+        ip_obj = ipaddress.ip_address(host_no_scope)
+        return (_is_non_public_ip(ip_obj), _is_loopback_ip(ip_obj), None)
     except ValueError:
         pass
 
     try:
         addr_info = socket.getaddrinfo(host, None)
-        for _, _, _, _, sockaddr in addr_info:
-            if _is_non_public_ip(ipaddress.ip_address(sockaddr[0])):
-                return True
-        return False
-    except (socket.gaierror, ValueError):
-        return False
+    except socket.gaierror:
+        # Preserve offline MockTransport tests that use unresolvable public test hosts.
+        return (False, False, None)
+    if not addr_info:
+        return (True, False, None)
+
+    any_non_public = False
+    all_loopback = True
+    for _, _, _, _, sockaddr in addr_info:
+        try:
+            ip_obj = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
+        except ValueError:
+            return (True, False, None)
+        if _is_non_public_ip(ip_obj):
+            any_non_public = True
+        if not _is_loopback_ip(ip_obj):
+            all_loopback = False
+    return (any_non_public, all_loopback, None)
+
+
+def is_internal_or_non_public_url(url: str) -> bool:
+    """Return True if URL targets a disallowed scheme, metadata host, or non-public IP."""
+    return _classify_http_url(url)[0]
+
+
+def validate_http_url(url: str, *, context: str = "redirect") -> str | None:
+    """Return a redacted refusal reason if a URL is malformed or uses a non-http(s) scheme."""
+    safe_url = redact_url_userinfo(url)
+    try:
+        parsed = urlparse(url)
+        _ = parsed.port
+    except ValueError:
+        return f"Blocked {context} to invalid URL: {safe_url}"
+    if parsed.scheme.lower() not in _ALLOWED_HTTP_SCHEMES:
+        return f"Blocked {context} to disallowed scheme: {safe_url}"
+    if not parsed.hostname:
+        return f"Blocked {context} to invalid URL: {safe_url}"
+    return None
 
 
 _STANDARD_REDIRECT_HEADERS = {
@@ -320,7 +408,8 @@ _STANDARD_REDIRECT_HEADERS = {
 }
 
 
-def _normalized_origin(url: str) -> tuple[str, str, int | None]:
+def normalized_origin(url: str) -> tuple[str, str, int | None]:
+    """Return normalized (scheme, host, port) for an HTTP URL, raising ValueError if invalid."""
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
     host = (parsed.hostname or "").lower()
@@ -330,25 +419,87 @@ def _normalized_origin(url: str) -> tuple[str, str, int | None]:
     return (scheme, host, port)
 
 
+def _evaluate_redirect_target(
+    target_url: str,
+    *,
+    initial_is_local: bool,
+    left_origin: bool = False,
+    context: str = "redirect",
+) -> tuple[str | None, bool]:
+    """Classify a redirect target once and return `(block_reason, is_loopback)`."""
+    safe_url = redact_url_userinfo(target_url)
+    is_non_public, is_loopback, error_kind = _classify_http_url(
+        target_url,
+        require_explicit_scheme=True,
+    )
+    if error_kind == "invalid":
+        return (f"Blocked {context} to invalid URL: {safe_url}", False)
+    if error_kind == "scheme":
+        return (f"Blocked {context} to disallowed scheme: {safe_url}", False)
+
+    if is_non_public:
+        if initial_is_local and not left_origin and is_loopback:
+            return (None, True)
+        if not initial_is_local or left_origin:
+            return (f"Blocked {context} from remote target to internal endpoint: {safe_url}", is_loopback)
+        return (f"Blocked {context} from local target to non-loopback internal endpoint: {safe_url}", False)
+
+    return (None, False)
+
+
+def redirect_block_reason(
+    target_url: str,
+    *,
+    initial_is_local: bool,
+    left_origin: bool = False,
+    context: str = "redirect",
+) -> str | None:
+    """Return a redacted refusal reason if a redirect or SSE endpoint URL must be blocked."""
+    reason, _ = _evaluate_redirect_target(
+        target_url,
+        initial_is_local=initial_is_local,
+        left_origin=left_origin,
+        context=context,
+    )
+    return reason
+
+
 def make_redirect_guard_hook(initial_endpoint: str):
-    """Build an httpx async request hook that blocks remote->internal redirects and strips cross-origin custom headers."""
-    initial_origin = _normalized_origin(initial_endpoint)
+    """Build an httpx async request hook that blocks internal redirects and strips cross-origin custom headers."""
+    try:
+        initial_origin = normalized_origin(initial_endpoint)
+    except ValueError as exc:
+        raise ValueError(f"Invalid target endpoint URL: {redact_url_userinfo(initial_endpoint)}") from exc
     initial_is_local = is_local_endpoint(initial_endpoint)
 
     async def _guard_redirect(request) -> None:
         import httpx
 
         target_url = str(request.url)
-        target_origin = _normalized_origin(target_url)
-        if target_origin != initial_origin:
-            if not initial_is_local and is_internal_or_non_public_url(target_url):
-                raise httpx.RequestError(
-                    f"Blocked redirect from remote target to internal endpoint: {target_url}",
-                    request=request,
-                )
-            for key in list(request.headers.keys()):
-                if key.lower() not in _STANDARD_REDIRECT_HEADERS:
-                    del request.headers[key]
+        safe_url = redact_url_userinfo(target_url)
+        try:
+            target_origin = normalized_origin(target_url)
+        except ValueError as exc:
+            raise httpx.RequestError(
+                f"Blocked redirect to invalid URL: {safe_url}",
+                request=request,
+            ) from exc
+
+        left_origin = bool(request.extensions.get(_LEFT_ORIGIN_EXT_KEY))
+        if target_origin != initial_origin or left_origin:
+            reason, is_loopback = _evaluate_redirect_target(
+                target_url,
+                initial_is_local=initial_is_local,
+                left_origin=left_origin,
+            )
+            if reason is not None:
+                raise httpx.RequestError(reason, request=request)
+            if target_origin != initial_origin:
+                if not (initial_is_local and is_loopback):
+                    request.extensions[_LEFT_ORIGIN_EXT_KEY] = True
+                for key in list(request.headers.keys()):
+                    if key.lower() not in _STANDARD_REDIRECT_HEADERS:
+                        del request.headers[key]
 
     return _guard_redirect
 
