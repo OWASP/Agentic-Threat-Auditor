@@ -221,9 +221,9 @@ OATA follows the 4-phase milestone schedule approved under OWASP Incubation Appl
 | Phase | Timeline | Status | Core Focus | Key Deliverables |
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1** | **Months 1-3** | Complete | Foundation & Core Architecture | Core CLI (`oata`), safe target guard, base payloads, mock testbed agent, `v0.1.0a1` PyPI & GitHub release. |
-| **Phase 2** | **Months 4-6** | In Progress | Multi-Hop Adapters & Fuzzing | HTTP, MCP `stdio`, LangChain/LangGraph, CrewAI adapters, and dynamic schema fuzzing (`OATA-VEC-07A`) implemented; MCP SSE/HTTP transport and v1.0-Beta regression benchmarks remaining. |
+| **Phase 2** | **Months 4-6** | In Progress | Multi-Hop Adapters & Fuzzing | HTTP, MCP (`stdio`, Streamable HTTP, and legacy SSE), LangChain/LangGraph, CrewAI adapters, and dynamic schema fuzzing (`OATA-VEC-07A`) implemented; MCP tool-manifest auditing (`#14`) and `v1.0-Beta` regression benchmarks remaining. |
 | **Phase 3** | **Months 7-9** | Planned | Remediation & Ecosystem | Automated remediation mapping (Creduent CDT), OWASP DefectDojo integration, AutoGen adapter. |
-| **Phase 4** | **Months 10-12** | Planned | CI/CD & Lab Graduation | Official GitHub Action (`owasp/oata-action`), Docker distribution, enterprise case studies, OWASP Lab application. |
+| **Phase 4** | **Months 10-12** | Planned | CI/CD & Container Hardening | Official GitHub Action (`owasp/oata-action`), Docker distribution, SBOM/signing, enterprise case studies. |
 
 ---
 

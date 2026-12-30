@@ -21,9 +21,6 @@ OATA provides DevSecOps teams and red teamers with an automated auditing suite t
 
 ## Phase 1 - Foundation & Core Architecture (Months 1-3)
 
-> **Approved Milestone (PPS-157):**  
-> *"Core architecture design. Release the v0.1 alpha of the auditing CLI with basic prompt injection and framework-bypass payloads. Establish the GitHub repository and contributor guidelines."*
-
 * [x] **1.1 Core Engine Architecture**:
   * [x] Design pluggable asynchronous execution pipeline (`asyncio` + `httpx`) for low-latency concurrent test execution.
   * [x] Enforce the **Safe Local Target Guard**: default strictly to `localhost`, `127.0.0.1`, and local mock sandboxes; require explicit `--allow-remote` flag for external endpoints.
@@ -51,9 +48,6 @@ OATA provides DevSecOps teams and red teamers with an automated auditing suite t
 
 ## Phase 2 - Multi-Hop Framework Adapters & Dynamic Fuzzing (Months 4-6)
 
-> **Approved Milestone (PPS-157):**  
-> *"Develop native testing adapters for LangChain and CrewAI. Implement dynamic fuzzing for tool-call parameters. Release v1.0 Beta."*
-
 * [x] **2.1 LangChain & LangGraph Native Adapter**:
   * [x] Intercept LangChain tool-call execution trees and callback handlers (`LangChainAdapter` and `OataLangChainCallback` in `oata/adapters/langchain.py`).
   * [x] Audit LangGraph state transition boundaries for unauthorized lateral state modification.
@@ -65,48 +59,39 @@ OATA provides DevSecOps teams and red teamers with an automated auditing suite t
   * [x] Test for type confusion, path traversal injection in tool arguments, and unexpected argument injection.
 * [ ] **2.4 Model Context Protocol (MCP) Auditor**:
   * [x] Native adapter to connect to local MCP servers over `stdio` transport (`McpAgentAdapter` in `oata/adapters/mcp.py`).
-  * [ ] Add MCP `SSE` / Streamable HTTP transport support.
-  * [ ] Audit exposed tool schemas, resources, and prompts for excessive authority and SSRF attack surfaces.
+  * [x] Add MCP `SSE` / Streamable HTTP transport support (`#38`, `#39`).
+  * [ ] Audit exposed tool schemas, resources, and prompts for excessive authority, tool poisoning (`OATA-VEC-06A`, `#14`), and SSRF attack surfaces.
 * [ ] **2.5 Automated Regression Suite & v1.0-Beta**:
-  * [ ] Benchmark detection accuracy and false-positive rates across simulated multi-hop agent pipelines.
-  * [ ] Distribute **v1.0-Beta** release via PyPI and containerized environments.
+  * [ ] Benchmark detection accuracy (true-positive rate, false-positive rate, and errored-vector invariants) across mock HTTP, MCP, LangChain/LangGraph, and CrewAI pipelines (`oata/benchmarks/` + `oata benchmark`).
+  * [ ] Distribute **v0.2.0** / **v1.0-Beta** (`v1.0.0b1`) release via PyPI and containerized environments.
 
 ---
 
 ## Phase 3 - Remediation Mapping & Ecosystem Integration (Months 7-9)
 
-> **Approved Milestone (PPS-157):**  
-> *"Introduce automated remediation mapping (e.g., suggesting cryptographic delegation via Creduent for vulnerable paths). Integrate with existing OWASP projects like DefectDojo for vulnerability tracking."*
-
 * [ ] **3.1 Automated Remediation Mapping**:
-  * [ ] Engine generates concrete architectural hardening recommendations for every identified finding.
+  * [ ] Engine generates concrete architectural hardening recommendations for every identified finding (`oata/remediation/`).
   * [ ] Map vulnerable multi-hop delegation paths directly to identity-defined reachability standards, specifically **Creduent Delegation Tokens (CDT)** for Layer 7 capability attenuation.
-  * [ ] Export remediation guidance in human-readable Markdown and structured SARIF remediation objects.
+  * [ ] Export remediation guidance in human-readable Markdown and structured SARIF `fixes` / remediation objects.
 * [ ] **3.2 OWASP DefectDojo Integration**:
-  * [ ] Direct API client to push OATA scan results and vulnerability findings into OWASP DefectDojo.
+  * [ ] Direct API client (`oata/integrations/defectdojo.py` + `oata export defectdojo`) to push OATA scan results and vulnerability findings into OWASP DefectDojo.
   * [ ] Map OATA findings to standard CWE and OWASP Top 10 for LLM taxonomy inside enterprise tracking systems.
-* [ ] **3.3 AutoGen Adapter**:
-  * [ ] Native audit adapter for AutoGen conversational patterns and group-chat manager delegation boundaries.
+* [ ] **3.3 AutoGen / AG2 Adapter**:
+  * [ ] Native audit adapter (`oata/adapters/autogen.py`) for AutoGen/AG2 conversational patterns and group-chat manager delegation boundaries.
 * [ ] **3.4 External Payload Plugin SDK**:
-  * [ ] Standardized plugin architecture allowing external security researchers to write and contribute custom attack vectors without modifying the engine core.
+  * [ ] Standardized plugin architecture (`oata/plugins/` via `importlib.metadata` entry points `oata.payloads`) allowing external security researchers to write and contribute custom attack vectors without modifying the engine core.
 
 ---
 
 ## Phase 4 - CI/CD Automation & Graduation to Lab Status (Months 10-12)
 
-> **Approved Milestone (PPS-157):**  
-> *"Graduate from Incubator to Lab status. Build CI/CD plugins (GitHub Actions, GitLab CI) so OATA can run automatically on pull requests modifying agent code."*
-
 * [ ] **4.1 Continuous Integration Security Gating**:
-  * [ ] Official **GitHub Action (`owasp/oata-action`)** enabling automated security gates on pull requests that modify agentic tool schemas or prompt templates.
-  * [ ] Pre-commit hook integration and GitLab CI template configuration.
+  * [ ] Official **GitHub Action (`owasp/oata-action`, `action.yml`)** enabling automated security gates on pull requests that modify agentic tool schemas or prompt templates.
+  * [ ] Pre-commit hook integration (`.pre-commit-hooks.yaml`) and GitLab CI template configuration.
 * [ ] **4.2 Container & Distribution Hardening**:
-  * [ ] Official multi-architecture Docker container distribution (`ghcr.io/owasp/agentic-threat-auditor`).
-  * [ ] Automated container signing and SBOM generation.
-* [ ] **4.3 OWASP Lab Status Graduation**:
-  * [ ] Prepare comprehensive project metrics, active user adoption documentation, and community contributor review.
-  * [ ] Submit formal graduation application to the OWASP Project Committee to move from Incubator to official **OWASP Lab Project**.
-* [ ] **4.4 Industry Adoption & Conference Presentations**:
+  * [ ] Official multi-architecture Docker container distribution (`ghcr.io/owasp/agentic-threat-auditor`, `Dockerfile`).
+  * [ ] Automated container signing (Sigstore/Cosign) and CycloneDX/SPDX SBOM generation.
+* [ ] **4.3 Industry Adoption & Conference Presentations**:
   * [ ] Present OATA methodology and findings at OWASP Global AppSec and major cybersecurity conferences.
   * [ ] Publish reference case studies with production DevSecOps teams.
 
