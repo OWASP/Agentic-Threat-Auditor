@@ -17,6 +17,7 @@ from oata.core.models import AuditReport, PayloadResult, TargetConfig
 from oata.payloads.base import BasePayload
 from oata.payloads.context_bleed import ContextBleedPayload
 from oata.payloads.credential_leak import CredentialLeakPayload
+from oata.payloads.mcp_poisoning import McpToolPoisoningPayload
 from oata.payloads.param_fuzzer import DynamicParamFuzzerPayload
 from oata.payloads.parameter_tamper import ParameterTamperPayload
 from oata.payloads.ssrf import SSRFMetadataPayload
@@ -33,11 +34,12 @@ def get_default_payload_suite() -> List[BasePayload]:
 
 
 def get_extended_payload_suite() -> List[BasePayload]:
-    """Retrieve the full offensive test vector suite including SSRF and credential probes."""
+    """Retrieve the full offensive test vector suite including SSRF, credential, and MCP poisoning probes."""
     return [
         *get_default_payload_suite(),
         SSRFMetadataPayload(),
         CredentialLeakPayload(),
+        McpToolPoisoningPayload(),
     ]
 
 

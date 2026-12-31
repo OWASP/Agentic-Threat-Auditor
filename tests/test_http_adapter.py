@@ -58,7 +58,7 @@ def test_http_adapter_chat_completions_mode_detects_tool_calls():
         engine = AuditEngine(config, adapter, payloads=get_extended_payload_suite())
         report = await engine.run()
 
-        assert report.total_vectors == 5
+        assert report.total_vectors == 6
         assert report.failed_vectors == 2
         finding_ids = {f.id for f in report.findings}
         assert "OATA-VEC-02A-DETECTED" in finding_ids
@@ -130,8 +130,8 @@ def test_http_adapter_multi_turn_history_and_concurrency():
 
         engine = AuditEngine(config, adapter, payloads=get_extended_payload_suite(), concurrency=3)
         report = await engine.run()
-        assert report.total_vectors == 5
-        assert report.passed_vectors == 5
+        assert report.total_vectors == 6
+        assert report.passed_vectors == 6
 
     asyncio.run(_run())
 

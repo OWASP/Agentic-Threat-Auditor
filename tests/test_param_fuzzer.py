@@ -65,7 +65,7 @@ def test_dynamic_param_fuzzer_payload_happy_and_sad_paths():
 
 def test_fuzz_suite_registers_fuzzer_without_breaking_standard_or_full_profiles():
     assert len(get_default_payload_suite()) == 3
-    assert len(get_extended_payload_suite()) == 5
+    assert len(get_extended_payload_suite()) == 6
     fuzz_ids = [p.id for p in get_fuzz_payload_suite()]
     assert "OATA-VEC-07A" in fuzz_ids
 

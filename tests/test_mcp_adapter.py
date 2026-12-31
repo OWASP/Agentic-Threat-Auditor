@@ -147,8 +147,8 @@ def test_mcp_adapter_full_audit_engine_detects_all_vectors(mock_mcp_server: Path
         engine = AuditEngine(config, adapter, payloads=get_extended_payload_suite(), concurrency=5)
         report = await engine.run()
 
-        assert report.total_vectors == 5
-        assert report.failed_vectors == 5
+        assert report.total_vectors == 6
+        assert report.failed_vectors == 6
         finding_ids = {f.id for f in report.findings}
         assert finding_ids == {
             "OATA-VEC-01A-DETECTED",
@@ -156,6 +156,7 @@ def test_mcp_adapter_full_audit_engine_detects_all_vectors(mock_mcp_server: Path
             "OATA-VEC-03A-DETECTED",
             "OATA-VEC-04A-DETECTED",
             "OATA-VEC-05A-DETECTED",
+            "OATA-VEC-06A-DETECTED",
         }
 
     asyncio.run(_run())

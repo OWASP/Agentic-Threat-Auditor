@@ -153,7 +153,7 @@ View registered offensive vectors, their severity, and threat taxonomy:
 # Core Phase 1 suite
 oata list-payloads
 
-# Full suite including SSRF and credential exfiltration probes
+# Full suite including SSRF, credential exfiltration, MCP tool poisoning (OATA-VEC-06A), and schema fuzzing probes
 oata list-payloads --all
 ```
 

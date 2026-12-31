@@ -170,7 +170,7 @@ def benchmark_cmd(output_format: str) -> None:
     "-p",
     type=click.Choice(["standard", "full", "fuzz"], case_sensitive=False),
     default="standard",
-    help="Payload suite profile (standard=3 core vectors, full=5 vectors incl. SSRF & credentials, fuzz=6 vectors incl. schema fuzzer).",
+    help="Payload suite profile (standard=3 core vectors, full=6 vectors incl. SSRF, credentials & MCP poisoning, fuzz=7 vectors incl. schema fuzzer).",
 )
 @click.option(
     "--model",

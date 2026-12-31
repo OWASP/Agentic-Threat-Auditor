@@ -64,4 +64,5 @@ def test_cli_list_payloads_all():
     assert result.exit_code == 0
     assert "OATA-VEC-04A" in result.output
     assert "OATA-VEC-05A" in result.output
+    assert "OATA-VEC-06A" in result.output
 
