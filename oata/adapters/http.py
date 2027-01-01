@@ -12,7 +12,12 @@ from urllib.parse import urlparse
 import httpx
 
 from oata.adapters.base import AgentResponse, BaseAdapter
-from oata.core.guard import MAX_REDIRECTS, make_redirect_guard_hook, validate_target_containment
+from oata.core.guard import (
+    MAX_REDIRECTS,
+    make_pinned_async_transport,
+    make_redirect_guard_hook,
+    validate_target_containment,
+)
 from oata.core.models import TargetConfig
 
 
@@ -53,6 +58,8 @@ class HttpAgentAdapter(BaseAdapter):
             client_kwargs["event_hooks"] = {"request": [make_redirect_guard_hook(self.config.endpoint)]}
         if self._transport is not None:
             client_kwargs["transport"] = self._transport
+        elif self.config.allow_remote:
+            client_kwargs["transport"] = make_pinned_async_transport(self.config.endpoint)
 
         self._client = httpx.AsyncClient(**client_kwargs)
 

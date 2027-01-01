@@ -778,3 +778,55 @@ def test_remote_private_lan_same_origin_and_cross_origin_header_stripping_contro
     assert "authorization" in seen_auth[0][1]
     for sensitive in ("authorization", "proxy-authorization", "cookie", "x-api-key", "mcp-session-id"):
         assert sensitive not in seen_auth[1][1]
+
+
+def test_pinned_transport_blocks_dns_rebinding_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpcore
+    from oata.core.guard import make_pinned_async_transport
+
+    connected: List[str] = []
+
+    class _FakeInner:
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            connected.append(host)
+            return "stream"
+
+        async def sleep(self, seconds: float) -> None:
+            return None
+
+    transport = make_pinned_async_transport("https://agent.example.com/chat")
+    backend = transport._pool._network_backend
+    backend._inner = _FakeInner()
+
+    # 1. Public IP resolves and pins the exact validated IP into connect_tcp.
+    monkeypatch.setattr(
+        "oata.core.guard.socket.getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
+    )
+
+    async def _run_ok():
+        return await backend.connect_tcp("rebind.example.com", 443)
+
+    assert asyncio.run(_run_ok()) == "stream"
+    assert connected == ["93.184.216.34"]
+
+    # 2. DNS rebinding to metadata/loopback IP is rejected before TCP connect.
+    monkeypatch.setattr(
+        "oata.core.guard.socket.getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", port))],
+    )
+
+    async def _run_rebind():
+        await backend.connect_tcp("rebind.example.com", 80)
+
+    with pytest.raises(httpcore.ConnectError, match="non-public IP"):
+        asyncio.run(_run_rebind())
+
+    # 3. DNS resolution failure fails closed instead of allowing unverified connect.
+    def _fail_dns(host, port, type=0):
+        raise socket.gaierror("resolution failed")
+
+    monkeypatch.setattr("oata.core.guard.socket.getaddrinfo", _fail_dns)
+
+    with pytest.raises(httpcore.ConnectError, match="DNS resolution failed"):
+        asyncio.run(_run_rebind())
