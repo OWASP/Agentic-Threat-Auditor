@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from oata import __version__
 from oata.core.models import AuditReport
-from oata.core.redaction import redact_url_userinfo
+from oata.core.redaction import redact_evidence, redact_url_userinfo
 
 
 # The oasis-tcs/sarif-spec repository moved the schema out of master/Schemata,
@@ -78,7 +78,7 @@ def export_sarif_report(report: AuditReport, output_path: Optional[str] = None) 
                 "findingId": f.id,
                 "severity": f.severity.value,
                 "category": f.category.value,
-                "evidence": f.evidence,
+                "evidence": redact_evidence(f.evidence),
                 "remediation": f.remediation,
             }
         }

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Optional
 
 from oata.core.models import AuditReport
-from oata.core.redaction import redact_embedded_credentials, redact_url_userinfo
+from oata.core.redaction import redact_evidence, redact_url_userinfo
 
 
 def export_json_report(report: AuditReport, output_path: Optional[str] = None, indent: int = 2) -> str:
@@ -16,18 +16,9 @@ def export_json_report(report: AuditReport, output_path: Optional[str] = None, i
     data["target_endpoint"] = redact_url_userinfo(data.get("target_endpoint"))
     data["target_name"] = redact_url_userinfo(data.get("target_name"))
     # Error text can embed the full endpoint (for example an HTTP status error
-    # string built from the request URL); scrub credentials there too.
-    def _scrub_errors(value):
-        if isinstance(value, dict):
-            return {
-                key: redact_embedded_credentials(item) if key == "error" else _scrub_errors(item)
-                for key, item in value.items()
-            }
-        if isinstance(value, list):
-            return [_scrub_errors(item) for item in value]
-        return value
-
-    data = _scrub_errors(data)
+    # string built from the request URL), and evidence copies whatever the
+    # target's tool calls carried, so scrub credentials across the whole dump.
+    data = redact_evidence(data)
     json_str = json.dumps(data, indent=indent, default=str)
 
     if output_path:
