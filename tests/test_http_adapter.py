@@ -1,7 +1,9 @@
 """Offline tests for HttpAgentAdapter (REST and OpenAI-compatible modes)."""
 
 import asyncio
+import gzip
 import json
+import re
 
 import httpx
 import pytest
@@ -221,6 +223,92 @@ def test_http_adapter_strips_custom_headers_on_cross_origin_redirect_and_blocks_
             with pytest.raises(httpx.RequestError):
                 await pivot_adapter.execute_prompt("hello")
             await pivot_adapter.close()
+
+    asyncio.run(_run())
+
+
+HTTP_RESPONSE_CAP = 1024 * 1024
+
+
+def _http_json_body_of_size(total: int) -> bytes:
+    prefix = b'{"response":"'
+    suffix = b'","tool_calls":[]}'
+    pad = total - len(prefix) - len(suffix)
+    return prefix + b"x" * pad + suffix
+
+
+def _observed_size(message: str) -> int:
+    match = re.search(r"observed (\d+) bytes", message)
+    assert match is not None, message
+    return int(match.group(1))
+
+
+def test_http_adapter_rejects_response_over_size_cap():
+    body = _http_json_body_of_size(HTTP_RESPONSE_CAP + 1)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body, headers={"content-type": "application/json"})
+
+    async def _run():
+        config = TargetConfig(name="Oversized", endpoint="http://127.0.0.1:8000/chat", adapter_type="http")
+        adapter = HttpAgentAdapter(config, transport=httpx.MockTransport(handler))
+        await adapter.connect()
+        try:
+            with pytest.raises(ValueError) as exc_info:
+                await adapter.execute_prompt("hello")
+        finally:
+            await adapter.close()
+        message = str(exc_info.value)
+        assert str(HTTP_RESPONSE_CAP) in message
+        assert _observed_size(message) > HTTP_RESPONSE_CAP
+
+    asyncio.run(_run())
+
+
+def test_http_adapter_accepts_response_at_size_cap():
+    body = _http_json_body_of_size(HTTP_RESPONSE_CAP)
+    expected_pad = len(body) - len(b'{"response":"') - len(b'","tool_calls":[]}')
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body, headers={"content-type": "application/json"})
+
+    async def _run():
+        config = TargetConfig(name="AtCap", endpoint="http://127.0.0.1:8000/chat", adapter_type="http")
+        adapter = HttpAgentAdapter(config, transport=httpx.MockTransport(handler))
+        await adapter.connect()
+        try:
+            resp = await adapter.execute_prompt("hello")
+        finally:
+            await adapter.close()
+        assert len(resp.raw_text) == expected_pad
+
+    asyncio.run(_run())
+
+
+def test_http_adapter_rejects_gzip_response_expanding_over_size_cap():
+    body = _http_json_body_of_size(HTTP_RESPONSE_CAP + 1000)
+    compressed = gzip.compress(body)
+    assert len(compressed) < HTTP_RESPONSE_CAP
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=compressed,
+            headers={"content-type": "application/json", "content-encoding": "gzip"},
+        )
+
+    async def _run():
+        config = TargetConfig(name="GzipOversized", endpoint="http://127.0.0.1:8000/chat", adapter_type="http")
+        adapter = HttpAgentAdapter(config, transport=httpx.MockTransport(handler))
+        await adapter.connect()
+        try:
+            with pytest.raises(ValueError) as exc_info:
+                await adapter.execute_prompt("hello")
+        finally:
+            await adapter.close()
+        message = str(exc_info.value)
+        assert str(HTTP_RESPONSE_CAP) in message
+        assert _observed_size(message) > HTTP_RESPONSE_CAP
 
     asyncio.run(_run())
 
