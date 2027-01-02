@@ -21,6 +21,7 @@ from oata.adapters.base import AgentResponse, BaseAdapter
 from oata.core.guard import (
     MAX_REDIRECTS,
     is_local_endpoint,
+    make_pinned_async_transport,
     make_redirect_guard_hook,
     normalized_origin,
     redirect_block_reason,
@@ -607,6 +608,8 @@ class McpAgentAdapter(BaseAdapter):
                 }
             if self._http_transport is not None:
                 client_kwargs["transport"] = self._http_transport
+            elif self.config.allow_remote:
+                client_kwargs["transport"] = make_pinned_async_transport(self._http_endpoint_url())
             self._http_client = httpx.AsyncClient(**client_kwargs)
             self._http_session_id = None
             if self._http_mode == "sse":

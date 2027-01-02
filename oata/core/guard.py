@@ -54,6 +54,16 @@ _NETWORK_TOOLS = frozenset({
     "curl", "wget", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "ftp", "nmap",
     "masscan", "dig", "host", "nslookup", "ping", "telnet", "socat",
 })
+_SHELL_EXECUTABLES = frozenset({
+    "sh", "bash", "dash", "zsh", "ksh", "fish", "ash", "cmd", "cmd.exe",
+    "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+})
+_INLINE_CODE_INTERPRETERS = frozenset({
+    "python", "python3", "python2", "node", "nodejs", "deno", "bun",
+    "ruby", "perl", "php", "lua",
+})
+_SHELL_CHAIN_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||[;|])\s*")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -145,6 +155,7 @@ def _stdio_command_is_local(command: str) -> bool:
     except ValueError:
         tokens = command.split()
 
+    outer_exe = tokens[0].strip("\"'").rsplit("/", 1)[-1].lower() if tokens else ""
     previous = ""
     for raw in tokens:
         token = raw.strip()
@@ -155,6 +166,23 @@ def _stdio_command_is_local(command: str) -> bool:
             # a module name, so a scheme is still inspected below.
             previous = token
             continue
+        if previous in ("-c", "/c", "-lc", "-e", "--eval"):
+            if outer_exe in _SHELL_EXECUTABLES and previous in ("-c", "/c", "-lc"):
+                for part in _SHELL_CHAIN_SPLIT_RE.split(token):
+                    part = part.strip()
+                    if part and not _stdio_command_is_local(part):
+                        return False
+                previous = token
+                continue
+            if outer_exe in _INLINE_CODE_INTERPRETERS or previous in ("-e", "--eval"):
+                # Inline code execution cannot be statically verified as local-only.
+                return False
+        if not any(ch.isspace() for ch in token) and _ENV_ASSIGN_RE.match(token):
+            val = token.split("=", 1)[1]
+            host = _network_host_of(val)
+            if host is not None and not _is_loopback_host(host):
+                return False
+            continue
         previous = token
         if token.startswith("-") and "=" in token:
             # `--target=evil.example` carries its value after the first `=`.
@@ -162,11 +190,12 @@ def _stdio_command_is_local(command: str) -> bool:
         elif token.startswith("-"):
             continue
         if any(ch.isspace() for ch in token):
-            # A quoted nested command (`sh -c "curl evil.example"`) is only
-            # unwrapped when it starts with a command that takes a target.
-            nested = token.split()[0].rsplit("/", 1)[-1].lower()
-            if nested in _NETWORK_TOOLS and not _stdio_command_is_local(token):
-                return False
+            # Inspect nested command strings regardless of prefix wrapper
+            # (e.g. `sh -c "exec curl evil.example"` or `sh -c "A=1 curl ..."`).
+            for part in _SHELL_CHAIN_SPLIT_RE.split(token):
+                part = part.strip()
+                if part and not _stdio_command_is_local(part):
+                    return False
             continue
         host = _network_host_of(token)
         if host is not None and not _is_loopback_host(host):
@@ -502,4 +531,99 @@ def make_redirect_guard_hook(initial_endpoint: str):
                         del request.headers[key]
 
     return _guard_redirect
+
+
+class _PinnedAsyncNetworkBackend:
+    """httpcore AsyncNetworkBackend that pins DNS resolution per TCP connect to block rebinding."""
+
+    def __init__(self, inner: object, initial_endpoint: str) -> None:
+        self._inner = inner
+        _, initial_host, _ = normalized_origin(initial_endpoint)
+        self._initial_host = initial_host.rstrip(".")
+        self._initial_is_local = is_local_endpoint(initial_endpoint)
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: object = None,
+    ):
+        import httpcore
+
+        host_lower = host.strip().strip("[]").lower().rstrip(".")
+        if not host_lower:
+            raise httpcore.ConnectError("Blocked connection to empty host")
+        if host_lower in _METADATA_HOSTNAMES:
+            raise httpcore.ConnectError(f"Blocked connection to metadata host: {host}")
+
+        host_no_scope = host_lower.split("%", 1)[0]
+        allow_loopback = self._initial_is_local and (
+            host_lower == self._initial_host
+            or host_lower in LOCAL_HOSTNAMES
+            or host_lower.endswith(".localhost")
+        )
+
+        try:
+            ip_literal = ipaddress.ip_address(host_no_scope)
+        except ValueError:
+            ip_literal = None
+
+        if ip_literal is not None:
+            if _is_non_public_ip(ip_literal) and not (allow_loopback and _is_loopback_ip(ip_literal)):
+                raise httpcore.ConnectError(f"Blocked connection to non-public IP: {host}")
+            pinned_ip = str(ip_literal)
+        else:
+            try:
+                addr_info = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            except socket.gaierror as exc:
+                raise httpcore.ConnectError(f"Blocked connection: DNS resolution failed for {host}") from exc
+            if not addr_info:
+                raise httpcore.ConnectError(f"Blocked connection: DNS returned no addresses for {host}")
+
+            pinned_ip = None
+            for _, _, _, _, sockaddr in addr_info:
+                ip_str = str(sockaddr[0]).split("%", 1)[0]
+                try:
+                    ip_obj = ipaddress.ip_address(ip_str)
+                except ValueError as exc:
+                    raise httpcore.ConnectError(f"Blocked connection: invalid resolved IP for {host}") from exc
+                if _is_non_public_ip(ip_obj) and not (allow_loopback and _is_loopback_ip(ip_obj)):
+                    raise httpcore.ConnectError(
+                        f"Blocked connection: {host} resolved to non-public IP {ip_str}"
+                    )
+                if pinned_ip is None:
+                    pinned_ip = ip_str
+
+            if pinned_ip is None:
+                raise httpcore.ConnectError(f"Blocked connection: no usable IP for {host}")
+
+        return await self._inner.connect_tcp(  # type: ignore[attr-defined]
+            pinned_ip,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    async def connect_unix_socket(self, path: str, timeout: float | None = None, socket_options: object = None):
+        import httpcore
+
+        raise httpcore.ConnectError("Blocked unix socket connection in remote guard")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)  # type: ignore[attr-defined]
+
+
+def make_pinned_async_transport(initial_endpoint: str):
+    """Build an httpx.AsyncHTTPTransport that pins DNS to validated public IPs at connect time."""
+    import httpx
+
+    transport = httpx.AsyncHTTPTransport()
+    transport._pool._network_backend = _PinnedAsyncNetworkBackend(
+        transport._pool._network_backend,
+        initial_endpoint,
+    )
+    return transport
 

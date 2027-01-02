@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from oata.core.guard import (
     MAX_REDIRECTS,
+    make_pinned_async_transport,
     make_redirect_guard_hook,
     validate_http_url,
     validate_target_containment,
@@ -131,6 +132,8 @@ class DefectDojoClient:
         }
         if self._transport is not None:
             client_kwargs["transport"] = self._transport
+        elif self.config.allow_remote:
+            client_kwargs["transport"] = make_pinned_async_transport(import_url)
 
         try:
             async with httpx.AsyncClient(**client_kwargs) as client:  # type: ignore[arg-type]
