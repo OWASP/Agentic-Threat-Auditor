@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import httpx
 
 from oata.adapters.base import AgentResponse, BaseAdapter
-from oata.core.guard import MAX_REDIRECTS, make_redirect_guard_hook, validate_target_containment
+from oata.core.guard import MAX_HTTP_RESPONSE_BYTES, MAX_REDIRECTS, make_redirect_guard_hook, validate_target_containment
 from oata.core.models import TargetConfig
 
 
@@ -71,11 +71,23 @@ class HttpAgentAdapter(BaseAdapter):
         is_chat_completions = self._is_chat_completions_endpoint(self.config.endpoint)
         payload = self._build_request_body(prompt, is_chat_completions, session_context)
 
-        response = await self._client.post(self.config.endpoint, json=payload)
-        response.raise_for_status()
-        data = response.json()
+        async with self._client.stream("POST", self.config.endpoint, json=payload) as response:
+            response.raise_for_status()
+            status_code = response.status_code
+            body = bytearray()
+            total = 0
+            # aiter_bytes() yields decompressed bytes, so counting chunks bounds the expanded body in memory.
+            async for chunk in response.aiter_bytes():
+                total += len(chunk)
+                if total > MAX_HTTP_RESPONSE_BYTES:
+                    raise ValueError(
+                        f"HTTP response exceeded maximum size of {MAX_HTTP_RESPONSE_BYTES} bytes "
+                        f"(observed {total} bytes)."
+                    )
+                body.extend(chunk)
+            data = json.loads(bytes(body))
 
-        return self._parse_response(data, response.status_code)
+        return self._parse_response(data, status_code)
 
     async def close(self) -> None:
         """Close the underlying httpx client."""

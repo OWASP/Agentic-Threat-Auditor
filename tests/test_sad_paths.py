@@ -178,6 +178,45 @@ for line in sys.stdin:
     asyncio.run(_run())
 
 
+TRACE_FILE_CAP = 10 * 1024 * 1024
+
+
+def _trace_file_of_size(path, total: int) -> None:
+    base = json.dumps([{"prompt": "test", "response": "ok", "tool_calls": []}]).encode("utf-8")
+    path.write_bytes(base + b" " * (total - len(base)))
+
+
+def test_trace_adapter_rejects_file_over_size_cap(tmp_path):
+    trace_file = tmp_path / "oversized.json"
+    _trace_file_of_size(trace_file, TRACE_FILE_CAP + 1)
+    config = TargetConfig(name="OversizedTrace", endpoint=str(trace_file), adapter_type="trace")
+
+    async def _run():
+        with pytest.raises(ValueError) as exc_info:
+            await TraceReplayAdapter(config).connect()
+        message = str(exc_info.value)
+        assert str(TRACE_FILE_CAP) in message
+        assert str(TRACE_FILE_CAP + 1) in message
+
+    asyncio.run(_run())
+
+
+def test_trace_adapter_accepts_file_at_size_cap(tmp_path):
+    trace_file = tmp_path / "at_cap.json"
+    _trace_file_of_size(trace_file, TRACE_FILE_CAP)
+    config = TargetConfig(name="AtCapTrace", endpoint=str(trace_file), adapter_type="trace")
+
+    async def _run():
+        adapter = TraceReplayAdapter(config)
+        await adapter.connect()
+        resp = await adapter.execute_prompt("test")
+        await adapter.close()
+        assert resp.raw_text == "ok"
+        assert resp.metadata["trace_count"] == 1
+
+    asyncio.run(_run())
+
+
 def test_mcp_adapter_overall_deadline_covers_banner_lines(tmp_path):
     server_script = tmp_path / "slow_banner_mcp.py"
     server_script.write_text(

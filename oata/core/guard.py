@@ -281,6 +281,9 @@ def validate_target_containment(endpoint: str | None, allow_remote: bool = False
 # Maximum redirect hops followed when --allow-remote is enabled.
 MAX_REDIRECTS = 5
 
+MAX_HTTP_RESPONSE_BYTES = 1024 * 1024
+MAX_TRACE_FILE_BYTES = 10 * 1024 * 1024
+
 # RFC 6598 carrier-grade NAT (includes Alibaba Cloud metadata 100.100.100.200).
 _CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
