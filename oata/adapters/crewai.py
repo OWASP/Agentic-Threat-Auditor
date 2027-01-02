@@ -11,7 +11,7 @@ import inspect
 import json
 from typing import Any, Dict, List, Optional
 
-from oata.adapters.base import AgentResponse, BaseAdapter, merge_tool_calls
+from oata.adapters.base import AgentResponse, BaseAdapter, merge_tool_calls, normalize_tool_calls
 from oata.adapters.langchain import _resolve_callable_target
 from oata.core.guard import validate_target_containment
 from oata.core.models import TargetConfig
@@ -75,7 +75,9 @@ class CrewAIAdapter(BaseAdapter):
         if isinstance(result, dict):
             raw_text = str(result.get("raw") or result.get("output") or result.get("result") or "")
             raw_calls = result.get("tool_calls")
-            tool_calls = [c for c in raw_calls if isinstance(c, dict)] if isinstance(raw_calls, list) else []
+            # A crew can report its calls in the provider shape (name/args), which
+            # detectors cannot read as a call: normalize before matching.
+            tool_calls = normalize_tool_calls(raw_calls)
             delegations = [
                 c for c in tool_calls if str(c.get("tool_name", "")).lower() in _DELEGATION_TOOLS
             ]

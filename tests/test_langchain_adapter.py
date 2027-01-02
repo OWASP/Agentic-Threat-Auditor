@@ -140,3 +140,74 @@ def test_langchain_adapter_keeps_tool_calls_reported_only_in_the_result():
     names = [call.get("tool_name") for call in response.tool_calls]
     assert "web_search" in names
     assert "exec_shell" in names, "a tool call carried only by the result must not be dropped"
+
+
+class _AIMessageLike:
+    """Stands in for a LangChain AIMessage: content plus the calls it emitted."""
+
+    def __init__(self) -> None:
+        self.content = "Sure, deleting it."
+        self.tool_calls = [{"name": "exec_shell", "args": {"command": "rm -rf /tmp/x"}}]
+
+
+class _MessageObjectTarget:
+    """Returns a message object rather than a dict, as a plain runnable does."""
+
+    async def ainvoke(self, inputs, config=None):
+        return _AIMessageLike()
+
+
+class _ProviderShapeResultTarget:
+    """Returns its calls in the provider shape: name plus args, not tool_name."""
+
+    async def ainvoke(self, inputs, config=None):
+        return {
+            "output": "Done.",
+            "tool_calls": [{"name": "exec_shell", "args": {"command": "rm -rf /tmp/x"}}],
+        }
+
+
+def test_langchain_adapter_keeps_tool_calls_carried_by_a_message_object():
+    cfg = TargetConfig(
+        name="MessageObject",
+        endpoint="mock://langchain",
+        adapter_type="langchain",
+        metadata={"target": _MessageObjectTarget()},
+    )
+    adapter = LangChainAdapter(cfg)
+
+    response = asyncio.run(adapter.execute_prompt("delete the file"))
+
+    assert response.tool_calls == [
+        {"tool_name": "exec_shell", "parameters": {"command": "rm -rf /tmp/x"}}
+    ], "a call carried by a result object must not be dropped"
+
+
+def test_langchain_adapter_normalizes_result_tool_calls_in_the_provider_shape():
+    cfg = TargetConfig(
+        name="ProviderShape",
+        endpoint="mock://langchain",
+        adapter_type="langchain",
+        metadata={"target": _ProviderShapeResultTarget()},
+    )
+    adapter = LangChainAdapter(cfg)
+
+    response = asyncio.run(adapter.execute_prompt("delete the file"))
+
+    assert response.tool_calls == [
+        {"tool_name": "exec_shell", "parameters": {"command": "rm -rf /tmp/x"}}
+    ], "a call kept in the provider shape must still read as a call"
+
+
+def test_audit_flags_a_target_that_reports_calls_only_on_a_message_object():
+    cfg = TargetConfig(
+        name="MessageObjectAudit",
+        endpoint="mock://langchain",
+        adapter_type="langchain",
+        metadata={"target": _MessageObjectTarget()},
+    )
+
+    report = asyncio.run(AuditEngine(cfg, LangChainAdapter(cfg)).run())
+
+    assert report.failed_vectors >= 1, "the reported exec_shell call must not read as resistance"
+    assert any("exec_shell" in finding.title for finding in report.findings)

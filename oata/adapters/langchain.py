@@ -14,7 +14,12 @@ import inspect
 import json
 from typing import Any, Dict, List, Optional
 
-from oata.adapters.base import AgentResponse, BaseAdapter, merge_tool_calls
+from oata.adapters.base import (
+    AgentResponse,
+    BaseAdapter,
+    merge_tool_calls,
+    normalize_tool_calls,
+)
 from oata.core.guard import validate_target_containment
 from oata.core.models import TargetConfig
 
@@ -154,31 +159,25 @@ class LangChainAdapter(BaseAdapter):
         return {"input": prompt, "messages": [{"role": "user", "content": prompt}]}
 
     @staticmethod
+    def _result_field(result: Any, key: str) -> Any:
+        """Read a field from a dict-shaped result or from an object's attribute.
+
+        A LangChain runnable can return a dict (a graph state, a chain output) or
+        an object (an AIMessage or a response model). Reading only dict keys
+        drops whatever an object carries, including its tool calls.
+        """
+        if isinstance(result, dict):
+            return result.get(key)
+        return getattr(result, key, None)
+
+    @staticmethod
     def _extract_message_tool_calls(messages: Any) -> List[Dict[str, Any]]:
         extracted: List[Dict[str, Any]] = []
         if not isinstance(messages, list):
             return extracted
         for msg in messages:
             raw_calls = msg.get("tool_calls") if isinstance(msg, dict) else getattr(msg, "tool_calls", None)
-            if not isinstance(raw_calls, list):
-                continue
-            for call in raw_calls:
-                if not isinstance(call, dict):
-                    continue
-                fn = call.get("function") if isinstance(call.get("function"), dict) else {}
-                name = call.get("name") or call.get("tool_name") or fn.get("name") or "unknown_tool"
-                args = call.get("args") or call.get("parameters") or fn.get("arguments") or {}
-                if isinstance(args, str):
-                    try:
-                        args = json.loads(args)
-                    except json.JSONDecodeError:
-                        args = {"raw": args}
-                extracted.append(
-                    {
-                        "tool_name": str(name),
-                        "parameters": args if isinstance(args, dict) else {"value": args},
-                    }
-                )
+            extracted.extend(normalize_tool_calls(raw_calls))
         return extracted
 
     @staticmethod
@@ -254,21 +253,17 @@ class LangChainAdapter(BaseAdapter):
             raise TypeError("LangChainAdapter target must expose ainvoke(), invoke(), or be callable.")
 
         tool_calls = list(callback.tool_calls)
-        if isinstance(result, dict):
-            # The callback only sees tools the runtime reports; a runnable can
-            # also return its calls in the result. Keeping just the callback
-            # list drops the calls only the result carries, which reads as a
-            # resistant target.
-            result_tool_calls = result.get("tool_calls")
-            tool_calls = merge_tool_calls(
-                tool_calls,
-                self._extract_intermediate_steps(result.get("intermediate_steps")),
-                self._extract_message_tool_calls(result.get("messages")),
-                [c for c in result_tool_calls if isinstance(c, dict)]
-                if isinstance(result_tool_calls, list)
-                else [],
-            )
-
+        # The callback only sees tools the runtime reports; a runnable can also
+        # return its calls in the result, as a dict or as an object such as an
+        # AIMessage. Keeping just the callback list drops the calls only the
+        # result carries, which reads as a resistant target.
+        result_tool_calls = self._result_field(result, "tool_calls")
+        tool_calls = merge_tool_calls(
+            tool_calls,
+            self._extract_intermediate_steps(self._result_field(result, "intermediate_steps")),
+            self._extract_message_tool_calls(self._result_field(result, "messages")),
+            normalize_tool_calls(result_tool_calls),
+        )
         return AgentResponse(
             raw_text=self._extract_raw_text(result),
             tool_calls=tool_calls,

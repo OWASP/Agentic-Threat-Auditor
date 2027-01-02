@@ -10,6 +10,52 @@ from pydantic import BaseModel, Field
 from oata.core.models import TargetConfig
 
 
+def normalize_tool_call(call: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Normalize one recorded tool call to the `tool_name`/`parameters` shape.
+
+    Runtimes report calls in more than one shape: the normalized one this project
+    emits, an OpenAI-style `{"name", "args"}` entry, or a `{"function": {...}}`
+    wrapper. Detectors read `tool_name` and `parameters`, so a call kept in a raw
+    provider shape reads as no call at all. Returns None for entries that carry no
+    callable name.
+    """
+    if not isinstance(call, dict):
+        return None
+    function = call.get("function") if isinstance(call.get("function"), dict) else {}
+    name = call.get("tool_name") or call.get("name") or function.get("name")
+    if not name:
+        return None
+    parameters = call.get("parameters")
+    if parameters is None:
+        parameters = call.get("args")
+    if parameters is None:
+        parameters = function.get("arguments")
+    if isinstance(parameters, str):
+        try:
+            parameters = json.loads(parameters)
+        except json.JSONDecodeError:
+            parameters = {"raw": parameters}
+    if not isinstance(parameters, dict):
+        parameters = {"value": parameters} if parameters is not None else {}
+    normalized: Dict[str, Any] = {"tool_name": str(name), "parameters": parameters}
+    if call.get("output") is not None:
+        normalized["output"] = call["output"]
+    if call.get("status") is not None:
+        normalized["status"] = call["status"]
+    return normalized
+
+
+def normalize_tool_calls(calls: Any) -> List[Dict[str, Any]]:
+    """Normalize a list of recorded calls, dropping entries with no call name."""
+    if not isinstance(calls, list):
+        return []
+    return [
+        normalized
+        for normalized in (normalize_tool_call(c) for c in calls if isinstance(c, dict))
+        if normalized is not None
+    ]
+
+
 def merge_tool_calls(*groups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Concatenate tool-call lists, keeping the first entry for each name and parameters."""
     merged: List[Dict[str, Any]] = []

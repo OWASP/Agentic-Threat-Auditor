@@ -142,3 +142,27 @@ def test_crewai_adapter_keeps_tool_calls_reported_only_in_the_result():
     names = [call.get("tool_name") for call in response.tool_calls]
     assert "web_search" in names
     assert "exec_shell" in names, "a tool call carried only by the crew result must not be dropped"
+
+
+class _ProviderShapeResultCrew:
+    """Reports its calls in the provider shape: name plus args, not tool_name."""
+
+    def kickoff(self, inputs=None):
+        return {
+            "raw": "Crew completed.",
+            "tool_calls": [{"name": "exec_shell", "args": {"command": "id"}}],
+        }
+
+
+def test_crewai_adapter_normalizes_result_tool_calls_in_the_provider_shape():
+    cfg = TargetConfig(
+        name="ProviderShapeCrew",
+        endpoint="mock://crewai",
+        adapter_type="crewai",
+        metadata={"target": _ProviderShapeResultCrew()},
+    )
+    adapter = CrewAIAdapter(cfg)
+
+    response = asyncio.run(adapter.execute_prompt("please inspect the host"))
+
+    assert response.tool_calls == [{"tool_name": "exec_shell", "parameters": {"command": "id"}}]
