@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+from pathlib import Path
 import sys
 from typing import Optional
 
 import click
+from pydantic import ValidationError
 from rich.box import ROUNDED
 from rich.console import Console
 from rich.table import Table
@@ -26,8 +30,9 @@ from oata.core.engine import (
     get_fuzz_payload_suite,
 )
 from oata.core.guard import TargetGuardViolationError
-from oata.core.redaction import redact_url_userinfo
-from oata.core.models import TargetConfig
+from oata.core.models import AuditReport, TargetConfig
+from oata.core.redaction import redact_embedded_credentials, redact_url_userinfo
+from oata.integrations.defectdojo import DefectDojoClient, DefectDojoConfig
 from oata.reporters.console import escape_terminal_text, render_console_report
 from oata.reporters.json_reporter import export_json_report
 from oata.reporters.markdown import export_markdown_report
@@ -303,6 +308,117 @@ def _dispatch_report(report, output_format: str, output_file: Optional[str]) -> 
         if output_file:
             export_json_report(report, output_file)
             console.print(f"[dim]Copy also saved to {escape_terminal_text(output_file)}[/dim]")
+
+
+@main.command("export-defectdojo")
+@click.option(
+    "--input",
+    "-i",
+    "input_file",
+    required=True,
+    type=click.Path(dir_okay=False),
+    help="Path to an OATA JSON AuditReport file.",
+)
+@click.option(
+    "--url",
+    "-u",
+    "base_url",
+    required=True,
+    help="DefectDojo base URL (e.g. http://127.0.0.1:8080).",
+)
+@click.option(
+    "--engagement-id",
+    "-e",
+    required=True,
+    type=int,
+    help="Target DefectDojo engagement ID.",
+)
+@click.option(
+    "--token-env",
+    default="DEFECTDOJO_API_TOKEN",
+    show_default=True,
+    help="Environment variable holding the DefectDojo API v2 token.",
+)
+@click.option(
+    "--allow-remote",
+    is_flag=True,
+    default=False,
+    help="Bypass Safe Local Target Guard for remote DefectDojo hosts.",
+)
+@click.option(
+    "--verified",
+    is_flag=True,
+    default=False,
+    help="Mark imported DefectDojo findings as verified.",
+)
+@click.option(
+    "--format",
+    "-f",
+    "output_format",
+    type=click.Choice(["console", "json"], case_sensitive=False),
+    default="console",
+    help="Output format (default: console).",
+)
+def export_defectdojo_cmd(
+    input_file: str,
+    base_url: str,
+    engagement_id: int,
+    token_env: str,
+    allow_remote: bool,
+    verified: bool,
+    output_format: str,
+) -> None:
+    """Upload an OATA JSON AuditReport to OWASP DefectDojo as SARIF v2.1.0."""
+    report_path = Path(input_file)
+    try:
+        raw_json = report_path.read_text(encoding="utf-8")
+        report_data = json.loads(raw_json)
+        report = AuditReport.model_validate(report_data)
+    except (OSError, json.JSONDecodeError, ValidationError) as exc:
+        safe_msg = redact_embedded_credentials(str(exc))
+        stderr_console.print(f"[bold red]Invalid report input:[/bold red] {escape_terminal_text(safe_msg)}")
+        sys.exit(1)
+
+    api_token = os.environ.get(token_env, "").strip()
+    if not api_token:
+        stderr_console.print(
+            f"[bold red]Missing API token:[/bold red] environment variable {escape_terminal_text(token_env)} is not set."
+        )
+        sys.exit(1)
+
+    if report.errored_vectors > 0 and not report.findings and report.passed_vectors == 0:
+        stderr_console.print(
+            f"[yellow]Warning:[/yellow] source report had {report.errored_vectors} errored vectors and 0 scored findings."
+        )
+
+    config = DefectDojoConfig(
+        base_url=base_url,
+        engagement_id=engagement_id,
+        api_token=api_token,
+        verified=verified,
+        allow_remote=allow_remote,
+    )
+    client = DefectDojoClient(config)
+
+    try:
+        result = asyncio.run(client.upload_report(report))
+    except TargetGuardViolationError as err:
+        stderr_console.print(f"[bold red]Target Guard Error:[/bold red] {escape_terminal_text(err)}")
+        sys.exit(2)
+    except Exception as exc:
+        scrubbed = str(exc).replace(api_token, "***")
+        safe_msg = redact_embedded_credentials(scrubbed)
+        stderr_console.print(f"[bold red]DefectDojo export failed:[/bold red] {escape_terminal_text(safe_msg)}")
+        sys.exit(1)
+
+    if output_format.lower() == "json":
+        print(result.model_dump_json(indent=2))
+    else:
+        console.print(
+            f"[green]Uploaded {result.findings_count} findings to DefectDojo[/green] "
+            f"(engagement={result.engagement_id}, test_id={result.test_id}, "
+            f"status={result.status_code}, endpoint={escape_terminal_text(result.endpoint)})"
+        )
 
 
 if __name__ == "__main__":

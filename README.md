@@ -189,6 +189,9 @@ oata audit --target "my_crew_module:crew" --adapter crewai --profile fuzz
 
 # Run the offline detection-accuracy and false-positive benchmark suite
 oata benchmark --format console
+
+# Upload an OATA JSON report to OWASP DefectDojo as SARIF v2.1.0 (reads DEFECTDOJO_API_TOKEN)
+oata export-defectdojo --input oata-report.json --url http://127.0.0.1:8080 --engagement-id 1
 ```
 
 ---
