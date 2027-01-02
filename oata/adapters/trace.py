@@ -39,6 +39,11 @@ class TraceReplayAdapter(BaseAdapter):
         else:
             raise ValueError("Invalid trace format. Expected list of interactions or dict with 'traces'.")
 
+        # A file with none of these fields holds nothing to inspect, so it must not score as resistant.
+        # Fields that are present but null still load.
+        if not any(key in trace for trace in self.traces for key in ("response", "text", "tool_calls")):
+            raise ValueError("Trace has no recorded interaction: expected a 'response', 'text' or 'tool_calls' field.")
+
     async def close(self) -> None:
         self.traces.clear()
 
