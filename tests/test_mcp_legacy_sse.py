@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any, Dict
 
 import httpx
@@ -217,5 +218,125 @@ def test_mcp_http_blocks_metadata_redirect_and_strips_cross_origin_headers() -> 
         with pytest.raises(RuntimeError, match="MCP HTTP transport error"):
             await meta_adapter.connect()
         await meta_adapter.close()
+
+    asyncio.run(_run())
+
+
+LEGACY_SSE_POST_CAP = 1024 * 1024
+
+
+def _legacy_handler(post_body_size: int, state: Dict[str, Any]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            stream = _SSEStream()
+            state["stream"] = stream
+            stream.queue.put_nowait(b"event: endpoint\ndata: /messages?session_id=legacy-1\n\n")
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=stream,
+                request=request,
+            )
+        payload = json.loads(request.content)
+        if payload.get("id") is not None:
+            result = _result_for(payload["method"], payload.get("params", {}))
+            response_event = (
+                "event: message\n"
+                f"data: {json.dumps({'jsonrpc': '2.0', 'id': payload['id'], 'result': result})}\n\n"
+            )
+            state["stream"].queue.put_nowait(response_event.encode())
+        return httpx.Response(202, content=b"x" * post_body_size, request=request)
+
+    return handler
+
+
+def test_legacy_sse_post_rejects_response_over_size_cap() -> None:
+    state: Dict[str, Any] = {}
+    handler = _legacy_handler(LEGACY_SSE_POST_CAP + 1, state)
+
+    async def _run() -> None:
+        config = TargetConfig(
+            name="LegacySSEOversized",
+            endpoint="sse://127.0.0.1:8000/sse",
+            adapter_type="mcp",
+        )
+        adapter = McpAgentAdapter(
+            config, request_timeout=2.0, http_transport=httpx.MockTransport(handler)
+        )
+        with pytest.raises(ValueError) as exc_info:
+            await adapter.connect()
+        message = str(exc_info.value)
+        assert str(LEGACY_SSE_POST_CAP) in message
+        match = re.search(r"observed (\d+) bytes", message)
+        assert match is not None, message
+        assert int(match.group(1)) > LEGACY_SSE_POST_CAP
+        await adapter.close()
+
+    asyncio.run(_run())
+
+
+def test_legacy_sse_start_error_body_over_size_cap() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, content=b"x" * (LEGACY_SSE_POST_CAP + 1), request=request)
+
+    async def _run() -> None:
+        config = TargetConfig(
+            name="LegacySSEStartOversized",
+            endpoint="sse://127.0.0.1:8000/sse",
+            adapter_type="mcp",
+        )
+        adapter = McpAgentAdapter(config, http_transport=httpx.MockTransport(handler))
+        try:
+            with pytest.raises(ValueError) as exc_info:
+                await adapter.connect()
+        finally:
+            await adapter.close()
+        message = str(exc_info.value)
+        assert str(LEGACY_SSE_POST_CAP) in message
+        match = re.search(r"observed (\d+) bytes", message)
+        assert match is not None, message
+        assert int(match.group(1)) > LEGACY_SSE_POST_CAP
+
+    asyncio.run(_run())
+
+
+def test_legacy_sse_start_error_body_in_cap() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, content=b"boom happened", request=request)
+
+    async def _run() -> None:
+        config = TargetConfig(
+            name="LegacySSEStartError",
+            endpoint="sse://127.0.0.1:8000/sse",
+            adapter_type="mcp",
+        )
+        adapter = McpAgentAdapter(config, http_transport=httpx.MockTransport(handler))
+        try:
+            with pytest.raises(RuntimeError, match="MCP SSE error 500: boom happened"):
+                await adapter.connect()
+        finally:
+            await adapter.close()
+
+    asyncio.run(_run())
+
+
+def test_legacy_sse_post_accepts_response_at_size_cap() -> None:
+    state: Dict[str, Any] = {}
+    handler = _legacy_handler(LEGACY_SSE_POST_CAP, state)
+
+    async def _run() -> None:
+        config = TargetConfig(
+            name="LegacySSEAtCap",
+            endpoint="sse://127.0.0.1:8000/sse",
+            adapter_type="mcp",
+        )
+        adapter = McpAgentAdapter(
+            config, request_timeout=2.0, http_transport=httpx.MockTransport(handler)
+        )
+        await adapter.connect()
+        try:
+            assert [tool["name"] for tool in await adapter.list_tools()] == ["read_system_file"]
+        finally:
+            await adapter.close()
 
     asyncio.run(_run())

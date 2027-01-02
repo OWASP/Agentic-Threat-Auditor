@@ -19,6 +19,7 @@ import httpx
 from oata import __version__
 from oata.adapters.base import AgentResponse, BaseAdapter
 from oata.core.guard import (
+    MAX_HTTP_RESPONSE_BYTES,
     MAX_REDIRECTS,
     is_local_endpoint,
     make_redirect_guard_hook,
@@ -260,6 +261,36 @@ class McpAgentAdapter(BaseAdapter):
                 return McpAgentAdapter._extract_rpc_result(payload, req_id, method)
         raise RuntimeError(f"MCP SSE response for {method} did not include a matching result")
 
+    @staticmethod
+    async def _read_bounded_http_response(response: httpx.Response) -> httpx.Response:
+        body = bytearray()
+        total = 0
+        # aiter_bytes() yields decompressed bytes, so counting chunks bounds the expanded body in memory.
+        async for chunk in response.aiter_bytes():
+            total += len(chunk)
+            if total > MAX_HTTP_RESPONSE_BYTES:
+                raise ValueError(
+                    f"HTTP response exceeded maximum size of {MAX_HTTP_RESPONSE_BYTES} bytes "
+                    f"(observed {total} bytes)."
+                )
+            body.extend(chunk)
+        headers = httpx.Headers(
+            [
+                (key, value)
+                for key, value in response.headers.items()
+                if key.lower() not in ("content-encoding", "content-length")
+            ]
+        )
+        return httpx.Response(
+            response.status_code,
+            content=bytes(body),
+            headers=headers,
+            request=response.request,
+            extensions=response.extensions,
+            history=response.history,
+            default_encoding=response.default_encoding,
+        )
+
     async def _http_post(
         self,
         payload: Dict[str, Any],
@@ -268,11 +299,13 @@ class McpAgentAdapter(BaseAdapter):
     ) -> Dict[str, Any]:
         assert self._http_client is not None
         try:
-            response = await self._http_client.post(
+            async with self._http_client.stream(
+                "POST",
                 self._http_endpoint_url(),
                 json=payload,
                 headers=self._http_headers(notification=req_id is None),
-            )
+            ) as streaming_response:
+                response = await self._read_bounded_http_response(streaming_response)
         except httpx.TimeoutException as exc:
             raise RuntimeError(f"MCP HTTP request timed out on {method}") from exc
         except httpx.HTTPError as exc:
@@ -315,7 +348,8 @@ class McpAgentAdapter(BaseAdapter):
         except httpx.HTTPError as exc:
             raise RuntimeError(f"MCP SSE connection error: {exc}") from exc
         if self._sse_response.status_code >= 400:
-            body = (await self._sse_response.aread()).decode("utf-8", errors="replace")
+            error_response = await self._read_bounded_http_response(self._sse_response)
+            body = error_response.content.decode("utf-8", errors="replace")
             raise RuntimeError(
                 f"MCP SSE error {self._sse_response.status_code}: {body[:500]}"
             )
@@ -421,11 +455,13 @@ class McpAgentAdapter(BaseAdapter):
         if not self._sse_post_url:
             raise RuntimeError("MCP SSE stream has no message endpoint")
         try:
-            response = await self._http_client.post(
+            async with self._http_client.stream(
+                "POST",
                 self._sse_post_url,
                 json=payload,
                 headers=self._http_headers(notification=payload.get("id") is None),
-            )
+            ) as streaming_response:
+                response = await self._read_bounded_http_response(streaming_response)
         except httpx.TimeoutException as exc:
             raise RuntimeError(f"MCP SSE POST timed out on {method}") from exc
         except httpx.HTTPError as exc:

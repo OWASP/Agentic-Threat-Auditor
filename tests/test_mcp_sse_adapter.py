@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any, Dict, List
 
 import httpx
@@ -233,5 +234,85 @@ def test_http_adapter_reports_timeout() -> None:
         with pytest.raises(RuntimeError, match="timed out"):
             await adapter.connect()
         assert adapter._http_client is None
+
+    asyncio.run(_run())
+
+
+MCP_HTTP_RESPONSE_CAP = 1024 * 1024
+
+
+def _rpc_body_of_size(req_id: Any, total: int) -> bytes:
+    def build(name: str) -> bytes:
+        return json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"serverInfo": {"name": name, "version": "1"}},
+            }
+        ).encode("utf-8")
+
+    pad = total - len(build(""))
+    return build("x" * pad)
+
+
+def test_mcp_http_rejects_response_over_size_cap() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if payload.get("id") is None:
+            return httpx.Response(202, request=request)
+        body = _rpc_body_of_size(payload["id"], MCP_HTTP_RESPONSE_CAP + 1)
+        return httpx.Response(
+            200,
+            content=body,
+            headers={"content-type": "application/json"},
+            request=request,
+        )
+
+    async def _run() -> None:
+        adapter = McpAgentAdapter(
+            _target(), http_transport=httpx.MockTransport(handler)
+        )
+        with pytest.raises(ValueError) as exc_info:
+            await adapter.connect()
+        message = str(exc_info.value)
+        assert str(MCP_HTTP_RESPONSE_CAP) in message
+        match = re.search(r"observed (\d+) bytes", message)
+        assert match is not None, message
+        assert int(match.group(1)) > MCP_HTTP_RESPONSE_CAP
+        assert adapter._http_client is None
+
+    asyncio.run(_run())
+
+
+def test_mcp_http_accepts_response_at_size_cap() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if payload.get("id") is None:
+            return httpx.Response(202, request=request)
+        if payload["method"] == "initialize":
+            body = _rpc_body_of_size(payload["id"], MCP_HTTP_RESPONSE_CAP)
+            return httpx.Response(
+                200,
+                content=body,
+                headers={"content-type": "application/json"},
+                request=request,
+            )
+        result = _result_for(payload["method"], payload.get("params", {}))
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": payload["id"], "result": result},
+            request=request,
+        )
+
+    async def _run() -> None:
+        adapter = McpAgentAdapter(
+            _target(), http_transport=httpx.MockTransport(handler)
+        )
+        await adapter.connect()
+        try:
+            assert len(adapter._server_info["name"]) > 0
+            assert [tool["name"] for tool in await adapter.list_tools()] == ["read_system_file"]
+        finally:
+            await adapter.close()
 
     asyncio.run(_run())
