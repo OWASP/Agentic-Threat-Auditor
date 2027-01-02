@@ -79,6 +79,18 @@ def _host_like(text: str) -> bool:
     return bool(_HOSTLIKE_RE.match(candidate))
 
 
+def _host_part(head: str) -> str | None:
+    """The host in `host`, `host:port` or `[v6]:port`, or None when it is neither."""
+    bracketed = _BRACKETED_HOST_PORT_RE.match(head)
+    if bracketed:
+        return bracketed.group("host")
+    host_port = _HOST_PORT_RE.match(head)
+    if host_port:
+        inner = host_port.group("host")
+        return inner if _looks_like_ip(inner) or _host_like(inner) else None
+    return head
+
+
 def _network_host_of(token: str) -> str | None:
     """Return the host a stdio argument points at, or None when it names no host.
 
@@ -101,9 +113,23 @@ def _network_host_of(token: str) -> str | None:
 
     head, sep, _tail = candidate.partition("/")
     if sep and head:
-        # `evil.example/payload` and `127.0.0.1/health` carry their host first.
-        if _is_loopback_host(head) or _host_like(head) or _looks_like_ip(head):
-            return head
+        # `evil.example/payload` and `127.0.0.1/health` carry their host first,
+        # and `evil.example:8080/health` carries a port with it.
+        host = _host_part(head)
+        if host is not None and (
+            _is_loopback_host(host) or _host_like(host) or _looks_like_ip(host)
+        ):
+            return host
+        return None
+
+    if candidate.startswith("//"):
+        # `//evil.example/x` is scheme-relative: curl and wget still fetch it
+        # from the host named first, so it is a remote target like any other.
+        host = _host_part(candidate[2:].partition("/")[0])
+        if host is not None and (
+            _is_loopback_host(host) or _host_like(host) or _looks_like_ip(host)
+        ):
+            return host
         return None
 
     if candidate.startswith(("~", "./", "../")) or _DRIVE_PATH_RE.match(candidate):

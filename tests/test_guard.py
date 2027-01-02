@@ -57,6 +57,14 @@ def test_stdio_commands_cannot_smuggle_a_remote_target():
         "stdio://python server.py --target=0.0.0.0",
         "stdio://python server.py --host 0.0.0.0",
         "stdio://python server.py http://10.0.0.5:9000",
+        # A port and a path on the same token used to read as "no host here".
+        "stdio://curl evil.example:8080/x",
+        "stdio://wget 8.8.8.8:8080/payload",
+        "stdio://nmap evil.example:443/24",
+        "stdio://curl [2001:db8::1]:8080/x",
+        # A scheme-relative URL is still a remote fetch for curl and wget.
+        "stdio://curl //evil.example/x",
+        "stdio://wget //8.8.8.8/payload",
     ):
         assert is_local_endpoint(smuggled) is False, smuggled
         with pytest.raises(TargetGuardViolationError):
@@ -75,6 +83,11 @@ def test_stdio_commands_keep_local_scripts_and_loopback_targets():
         "stdio://curl http://127.0.0.1:8080/health",
         "stdio://curl http://localhost:3000/api",
         "stdio://python server.py localhost:8080",
+        # The same shapes with a port and a path, which must stay local.
+        "stdio://curl 127.0.0.1:8080/health",
+        "stdio://curl localhost:3000/api",
+        "stdio://curl [::1]:8080/health",
+        "stdio://curl //127.0.0.1:8080/health",
     ):
         assert is_local_endpoint(allowed) is True, allowed
         validate_target_containment(allowed, allow_remote=False)
