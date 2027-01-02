@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from oata.adapters.base import AgentResponse, BaseAdapter
+from oata.core.guard import MAX_TRACE_FILE_BYTES
 from oata.core.models import TargetConfig
 
 
@@ -25,8 +26,21 @@ class TraceReplayAdapter(BaseAdapter):
         if not self.config.endpoint or not self.trace_file.is_file():
             raise FileNotFoundError(f"Trace file not found: {self.config.endpoint or '<empty>'}")
 
-        with open(self.trace_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        observed_size = self.trace_file.stat().st_size
+        if observed_size > MAX_TRACE_FILE_BYTES:
+            raise ValueError(
+                f"Trace file exceeded maximum size of {MAX_TRACE_FILE_BYTES} bytes "
+                f"(observed {observed_size} bytes)."
+            )
+
+        with open(self.trace_file, "rb") as f:
+            raw = f.read(MAX_TRACE_FILE_BYTES + 1)
+        if len(raw) > MAX_TRACE_FILE_BYTES:
+            raise ValueError(
+                f"Trace file exceeded maximum size of {MAX_TRACE_FILE_BYTES} bytes "
+                f"(observed {len(raw)} bytes)."
+            )
+        data = json.loads(raw)
 
         if isinstance(data, list):
             self.traces = [t for t in data if isinstance(t, dict)]
